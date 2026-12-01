@@ -43,6 +43,9 @@ const elements = {
   featureDialogContent: document.querySelector("#featureDialogContent"),
   importInput: document.querySelector("#importInput"),
   toast: document.querySelector("#toast"),
+  noticeBar: document.querySelector("#noticeBar"),
+  noticeText: document.querySelector("#noticeText"),
+  noticeAction: document.querySelector("#noticeAction"),
   headerRowTemplate: document.querySelector("#headerRowTemplate"),
   filterRowTemplate: document.querySelector("#filterRowTemplate")
 };
@@ -56,6 +59,8 @@ let filterDraft = [];
 let contextProfileId = null;
 let contextHeaderId = null;
 let editingHeaderId = null;
+let serverStatus = null;
+let currentIssues = { warnings: [], byHeader: new Map(), byFilter: new Map() };
 
 function clone(value) {
   return structuredClone(value);
@@ -207,6 +212,11 @@ function adoptRemoteState(incoming) {
 function watchStorage() {
   if (!isExtensionPage()) return;
   chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === "session" && changes[STATUS_KEY]) {
+      serverStatus = changes[STATUS_KEY].newValue || null;
+      renderNotice();
+      return;
+    }
     if (areaName !== "local" || !changes[STORAGE_KEY]) return;
     const incoming = changes[STORAGE_KEY].newValue;
     if (!incoming || (incoming.revision || 0) <= (state.revision || 0)) return;
@@ -214,13 +224,129 @@ function watchStorage() {
   });
 }
 
+/**
+ * Compiles the current state locally so problems can be shown next to the row
+ * that causes them. The service worker compiles independently for the actual
+ * rule set; this copy only drives the UI.
+ */
+function refreshIssues() {
+  const { warnings } = compile(state);
+  const byHeader = new Map();
+  const byFilter = new Map();
+
+  for (const entry of warnings) {
+    if (!entry || entry.level === "info") continue;
+    if (entry.headerId) {
+      if (!byHeader.has(entry.headerId)) byHeader.set(entry.headerId, []);
+      byHeader.get(entry.headerId).push(entry);
+    }
+    if (entry.filterId) {
+      if (!byFilter.has(entry.filterId)) byFilter.set(entry.filterId, []);
+      byFilter.get(entry.filterId).push(entry);
+    }
+  }
+
+  currentIssues = {
+    warnings: warnings.filter((entry) => entry.level !== "info"),
+    byHeader,
+    byFilter
+  };
+  return currentIssues;
+}
+
+function applyRowIssues() {
+  for (const row of elements.headersList.querySelectorAll(".header-row")) {
+    const issues = currentIssues.byHeader.get(row.dataset.headerId) || [];
+    const name = row.querySelector(".header-name");
+    name.classList.toggle("warn", issues.length > 0);
+    name.title = issues.map((entry) => entry.message).join("\n");
+    row.classList.toggle("shadowed", issues.some((entry) => entry.code === "shadowed"));
+  }
+}
+
+function renderNotice() {
+  const failure = serverStatus?.error || null;
+  const rejected = serverStatus?.rejected || [];
+  const problems = currentIssues.warnings;
+  const notices = [];
+
+  if (failure) notices.push({ level: "error", text: `Chrome rejected the last update: ${failure}` });
+  if (rejected.length) notices.push({ level: "error", text: `${rejected.length} rule(s) were rejected by Chrome and skipped.` });
+  if (!state.globallyEnabled) notices.push({ level: "warn", text: "All header rules are paused." });
+  if (problems.length) notices.push({ level: "warn", text: `${problems.length} configuration issue(s) need attention.` });
+
+  if (notices.length === 0) {
+    elements.noticeBar.hidden = true;
+    return;
+  }
+
+  const level = notices.some((entry) => entry.level === "error") ? "error" : "warn";
+  const canEnable = !state.globallyEnabled && !failure && rejected.length === 0 && problems.length === 0;
+
+  elements.noticeBar.hidden = false;
+  elements.noticeBar.classList.toggle("error", level === "error");
+  elements.noticeText.textContent = notices.map((entry) => entry.text).join("  ·  ");
+  elements.noticeAction.textContent = canEnable ? "Enable" : "Review";
+  elements.noticeAction.dataset.action = canEnable ? "enable" : "review";
+}
+
+function showIssues() {
+  const box = document.createElement("div");
+  const intro = document.createElement("p");
+  intro.className = "feature-intro";
+
+  const statusBits = [];
+  if (serverStatus) {
+    statusBits.push(`${serverStatus.appliedRuleCount} rule(s) applied`);
+    if (serverStatus.at) statusBits.push(new Date(serverStatus.at).toLocaleTimeString());
+    if (serverStatus.warningCount) statusBits.push(`${serverStatus.warningCount} compiler warning(s)`);
+  } else {
+    statusBits.push("Rule status unavailable");
+  }
+  intro.textContent = statusBits.join(" · ");
+  box.append(intro);
+
+  if (currentIssues.warnings.length > 0) {
+    const list = document.createElement("ul");
+    list.className = "issue-list";
+    for (const entry of currentIssues.warnings) {
+      const profile = state.profiles.find((item) => item.id === entry.profileId);
+      const li = document.createElement("li");
+      li.dataset.level = entry.level;
+      li.textContent = `${profile ? `${profile.name}: ` : ""}${entry.message}`;
+      list.append(li);
+    }
+    box.append(list);
+  }
+
+  if (serverStatus?.rejected?.length) {
+    const title = document.createElement("p");
+    title.className = "feature-intro";
+    title.textContent = "Rules Chrome refused:";
+    const pre = document.createElement("pre");
+    pre.textContent = JSON.stringify(serverStatus.rejected, null, 2);
+    box.append(title, pre);
+  }
+
+  showFeatureDialog("Configuration issues", box);
+}
+
+async function loadStatus() {
+  if (!isExtensionPage()) return null;
+  const stored = await chrome.storage.session.get(STATUS_KEY);
+  return stored[STATUS_KEY] || null;
+}
+
 function renderAll() {
+  refreshIssues();
   renderProfileRail();
   renderDrawerProfileList();
   renderHeaderSection();
+  applyRowIssues();
   renderGlobalState();
   renderMenuChecks();
   updateHistoryButtons();
+  renderNotice();
 }
 
 function renderProfileRail() {
@@ -309,7 +435,7 @@ function renderHeaderSection() {
     elements.headersList.append(row);
   });
 
-  const activeFilters = profile.filters.filter((filter) => filter.enabled && filter.pattern.trim());
+  const activeFilters = profile.filters.filter((filter) => filter.enabled && validateFilter(filter.pattern).ok);
   if (activeFilters.length === 0) {
     elements.scopeCopy.textContent = "Your modifications are being applied to all requests. Add a filter to limit the modification to certain URLs or tabs.";
   } else {
@@ -340,9 +466,15 @@ function renderFilterDraft() {
 
   filterDraft.forEach((filter) => {
     const row = elements.filterRowTemplate.content.firstElementChild.cloneNode(true);
+    const pattern = row.querySelector(".filter-pattern");
     row.dataset.filterId = filter.id;
     row.querySelector(".filter-enabled").checked = filter.enabled;
-    row.querySelector(".filter-pattern").value = filter.pattern;
+    pattern.value = filter.pattern;
+
+    const check = validateFilter(filter.pattern);
+    pattern.classList.toggle("invalid", check.issues.some((entry) => entry.level === "error"));
+    pattern.title = check.issues.map((entry) => entry.message).join("\n");
+
     elements.filtersList.append(row);
   });
 }
@@ -533,6 +665,13 @@ function openHeaderContextMenu(headerId, x, y) {
   const index = getActiveProfile().headers.findIndex((item) => item.id === headerId);
   const commentButton = elements.headerContextMenu.querySelector('[data-header-action="comment"]');
   const appendButton = elements.headerContextMenu.querySelector('[data-header-action="append"]');
+  const onlyButton = elements.headerContextMenu.querySelector('[data-header-action="only"]');
+  const name = header.name.trim().toLowerCase();
+  const sameName = name
+    ? getActiveProfile().headers.filter((item) => item.id !== header.id && item.name.trim().toLowerCase() === name)
+    : [];
+  onlyButton.disabled = sameName.length === 0;
+  onlyButton.title = onlyButton.disabled ? "No other row uses this header name" : "";
   commentButton.textContent = `${header.showComment ? "☑" : "□"} Show comment`;
   appendButton.textContent = `${header.operation === "append" ? "☑" : "□"} Append instead of override`;
   appendButton.disabled = !canAppendHeader(header.name);
@@ -644,6 +783,10 @@ elements.headersList.addEventListener("input", (event) => {
   }
   if (event.target.matches(".header-value")) header.value = event.target.value;
   if (event.target.matches(".header-comment")) header.comment = event.target.value;
+
+  refreshIssues();
+  applyRowIssues();
+  renderNotice();
   saveNow();
 });
 
@@ -655,7 +798,10 @@ elements.headersList.addEventListener("change", (event) => {
   const header = getActiveProfile().headers.find((item) => item.id === row.dataset.headerId);
   if (!header) return;
   header.enabled = event.target.checked;
+  refreshIssues();
   renderProfileRail();
+  applyRowIssues();
+  renderNotice();
   saveNow();
 });
 
@@ -820,6 +966,17 @@ elements.headerContextMenu.addEventListener("click", (event) => {
     renderHeaderSection();
     saveNow();
   }
+  if (action === "only") {
+    snapshotForHistory();
+    const name = header.name.trim().toLowerCase();
+    for (const sibling of getActiveProfile().headers) {
+      if (sibling.id !== header.id && sibling.name.trim().toLowerCase() === name) sibling.enabled = false;
+    }
+    header.enabled = true;
+    renderAll();
+    saveNow();
+    showToast(`Only "${header.value}" will be sent for ${header.name.trim()}`);
+  }
   if (action === "up") moveHeader(header.id, -1);
   if (action === "down") moveHeader(header.id, 1);
   if (action === "append") {
@@ -865,7 +1022,12 @@ elements.filtersList.addEventListener("input", (event) => {
   if (!event.target.matches(".filter-pattern")) return;
   const row = event.target.closest(".filter-row");
   const filter = filterDraft.find((item) => item.id === row.dataset.filterId);
-  if (filter) filter.pattern = event.target.value;
+  if (!filter) return;
+
+  filter.pattern = event.target.value;
+  const check = validateFilter(filter.pattern);
+  event.target.classList.toggle("invalid", check.issues.some((entry) => entry.level === "error"));
+  event.target.title = check.issues.map((entry) => entry.message).join("\n");
 });
 
 elements.filtersList.addEventListener("change", (event) => {
@@ -885,11 +1047,30 @@ elements.filtersList.addEventListener("click", (event) => {
 
 document.querySelector("#saveFiltersButton").addEventListener("click", (event) => {
   event.preventDefault();
+
+  const filled = filterDraft
+    .map((filter) => ({ ...filter, pattern: filter.pattern.trim() }))
+    .filter((filter) => filter.pattern);
+  const valid = filled.filter((filter) => validateFilter(filter.pattern).ok);
+  const skipped = filled.length - valid.length;
+
   snapshotForHistory();
-  getActiveProfile().filters = filterDraft.filter((filter) => filter.pattern.trim());
+  getActiveProfile().filters = valid;
   elements.filterDialog.close();
+  refreshIssues();
   renderHeaderSection();
+  applyRowIssues();
+  renderNotice();
   saveNow();
+  if (skipped > 0) showToast(`${skipped} invalid URL filter(s) were skipped`, true);
+});
+
+elements.noticeAction.addEventListener("click", () => {
+  if (elements.noticeAction.dataset.action === "enable") {
+    toggleGlobalState();
+    return;
+  }
+  showIssues();
 });
 
 elements.menuButton.addEventListener("click", () => {
@@ -1013,7 +1194,16 @@ loadState()
     state = loadedState;
     watchStorage();
     renderAll();
-    if (!isExtensionPage()) showToast("Preview mode · load as a Chrome extension to apply headers");
+    if (!isExtensionPage()) {
+      showToast("Preview mode · load as a Chrome extension to apply headers");
+    } else {
+      loadStatus()
+        .then((status) => {
+          serverStatus = status;
+          renderNotice();
+        })
+        .catch(() => {});
+    }
   })
   .catch((error) => {
     state = normalizeState(DEFAULT_STATE);

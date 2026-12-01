@@ -19,6 +19,7 @@
 - `rule-compiler.js` 升级为唯一的“状态 + 校验 + 编译”模块，导出 `DEFAULT_STATE / LIMITS / PROFILE_COLORS / HEADER_NAME_PATTERN / uid / normalizeState / validateHeader / validateFilter / compile / compileRules`。
 - `normalizeState` 统一处理：缺 id 补 id、重复 id 换 id、数组上限、`revision` 保留、旧版本（无 version）自动升级到 `version: 3`、垃圾输入回退默认值。
 - `DEFAULT_STATE` 深度冻结，杜绝 service worker 里被原地改写。
+- 默认状态同时改为**安全默认**：`globallyEnabled: false`（首次安装不往任何站点注入），演示行 `x-tt-env` 预置 `||bytehouse` 过滤（P0 #1 的一部分）。
 - `dashboard.html` 在 `dashboard.js` 之前加载 `rule-compiler.js`；`dashboard.js` 删除全部重复实现。
 - `background.js` 改为通过 `normalizeState` 读取存储，不再直接返回 `DEFAULT_STATE` 引用。
 
@@ -53,3 +54,29 @@
 - 规则应用失败路径由二分逻辑兜底（最多 32 次尝试），失败信息会进 status 供下一步的 UI 展示。
 
 **已知后续**：status/warnings 的界面展示在第 3 条完成。
+
+---
+
+## 3. 问题可见化：同名冲突、坏规则、过滤条件（P0 #2 / #3 的 UI 部分）
+
+**问题**
+- 同名 header 两条都勾选时，后一条静默覆盖前一条，界面毫无提示。
+- 坏规则/坏过滤只在 toast 里一闪而过，用户不知道是哪一行、哪一条。
+- 过滤条件写错时没有任何即时反馈，只在保存后整条失败。
+
+**做法**
+- `compile()` 产出的 `warnings` 由 dashboard 本地再算一遍，按 `headerId` / `filterId` 建索引：
+  - 冲突（`shadowed`）行加琥珀色下划线 + 行内 tooltip，说明“被后面的同名条目覆盖、实际生效的是哪条值”。
+  - 非法 header 名 / 受保护头 / 值含控制字符 → 红色下划线 + tooltip；其余仍照常编译，不再一坏全灭。
+- 顶部新增 `#noticeBar`：按优先级汇总“Chrome 拒绝的规则 / 规则被跳过 / 全局暂停 / 配置问题”，主按钮在高优先级时是 `Review`（打开详情对话框）、仅“暂停”时是 `Enable`。
+- “Test my headers” 同源的详情对话框补上 issue 列表与被 Chrome 拒绝的规则原文。
+- header 右键菜单新增 **“Keep only this value”**：一键把同名其它行取消勾选，冲突可一键收敛。
+- URL 过滤对话框：输入即时校验（非法字符/空白/非 ASCII/纯 `*` 通配），非法项标红；保存时自动跳过非法项并提示跳过数量；`scopeCopy` 的计数只统计合法过滤。
+
+**影响文件**：`dashboard.html`、`dashboard.js`、`styles.css`
+
+**验证**
+- `node --check dashboard.js` 通过；单测 12 passed。
+- 无头 Chrome 渲染校验（preview 模式）：
+  - 默认状态 → 顶部提示 `All header rules are paused.`，主按钮为 `Enable`。
+  - 注入“非法名 + 同名冲突 + 非法过滤”的状态 → 提示 `2 configuration issue(s) need attention.`，对应行出现 `header-name invalid warn` / `header-name warn`，冲突行带 `header-row shadowed`，tooltip 文案正确。

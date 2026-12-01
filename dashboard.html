@@ -91,6 +91,12 @@
       </header>
 
       <main class="workspace">
+        <div id="noticeBar" class="notice-bar" hidden>
+          <span class="notice-icon" aria-hidden="true">!</span>
+          <p id="noticeText"></p>
+          <button id="noticeAction" class="notice-action" type="button">Review</button>
+        </div>
+
         <section class="headers-card" aria-labelledby="requestHeadersHeading">
           <div class="section-title-row">
             <button id="collapseButton" class="collapse-button" type="button" aria-label="Collapse request headers" aria-expanded="true">−</button>
@@ -157,6 +163,7 @@
     <div id="headerContextMenu" class="context-menu header-context-menu" role="menu" hidden>
       <button type="button" role="menuitem" data-header-action="expand">↗ Expand</button>
       <button type="button" role="menuitem" data-header-action="duplicate">▣ Duplicate</button>
+      <button type="button" role="menuitem" data-header-action="only">◎ Keep only this value</button>
       <button type="button" role="menuitem" data-header-action="clear">× Clear value</button>
       <button type="button" role="menuitemcheckbox" data-header-action="comment">☑ Show comment</button>
       <hr>
