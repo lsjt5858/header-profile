@@ -1,7 +1,7 @@
 importScripts("rule-compiler.js");
 
 const STORAGE_KEY = "headerProfilesState";
-const { DEFAULT_STATE, compileRules } = HeaderRuleCompiler;
+const { DEFAULT_STATE, compileRules, normalizeState } = HeaderRuleCompiler;
 
 async function updateBadge(state, isError = false) {
   const hasRules = compileRules(state).length > 0;
@@ -30,10 +30,11 @@ async function applyState(state) {
 
 async function readOrCreateState() {
   const stored = await chrome.storage.local.get(STORAGE_KEY);
-  if (stored[STORAGE_KEY]) return stored[STORAGE_KEY];
+  if (stored[STORAGE_KEY]) return normalizeState(stored[STORAGE_KEY]);
 
-  await chrome.storage.local.set({ [STORAGE_KEY]: DEFAULT_STATE });
-  return DEFAULT_STATE;
+  const initial = normalizeState(DEFAULT_STATE);
+  await chrome.storage.local.set({ [STORAGE_KEY]: initial });
+  return initial;
 }
 
 chrome.runtime.onInstalled.addListener(async () => {

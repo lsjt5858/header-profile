@@ -1,35 +1,19 @@
 const STORAGE_KEY = "headerProfilesState";
-const HEADER_NAME_PATTERN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
-const APPENDABLE_REQUEST_HEADERS = new Set([
-  "accept", "accept-encoding", "accept-language", "access-control-request-headers",
-  "cache-control", "connection", "content-language", "cookie", "forwarded",
-  "if-match", "if-none-match", "keep-alive", "range", "te", "trailer",
-  "transfer-encoding", "upgrade", "user-agent", "via", "want-digest", "x-forwarded-for"
-]);
+const BACKUP_KEY = "headerProfilesBackups";
+const STATUS_KEY = "headerProfilesStatus";
 
-const DEFAULT_STATE = {
-  version: 2,
-  activeProfileId: "profile-2",
-  globallyEnabled: true,
-  settings: { showComments: false, alwaysStayEnabled: false, floatingTools: false },
-  profiles: [
-    { id: "profile-1", name: "Profile 1", color: "#c86400", alwaysOn: false, headers: [], filters: [] },
-    {
-      id: "profile-2",
-      name: "Profile 2",
-      color: "#4b4e60",
-      alwaysOn: false,
-      headers: [
-        { id: "header-1", name: "x-tt-env", value: "ppe_bytehouse", enabled: true, operation: "set", comment: "", showComment: false },
-        { id: "header-2", name: "x-tt-env", value: "qa_bytehouse", enabled: false, operation: "set", comment: "", showComment: false }
-      ],
-      filters: []
-    },
-    { id: "profile-3", name: "Profile 3", color: "#62dc00", alwaysOn: false, headers: [], filters: [] }
-  ]
-};
-
-const PROFILE_COLORS = ["#c86400", "#4b4e60", "#62dc00", "#086fd3", "#a340bb", "#008f82", "#d13c3c"];
+const {
+  DEFAULT_STATE,
+  HEADER_NAME_PATTERN,
+  LIMITS,
+  PROFILE_COLORS,
+  canAppendHeader,
+  compile,
+  normalizeState,
+  uid,
+  validateFilter,
+  validateHeader
+} = HeaderRuleCompiler;
 
 const elements = {
   topbar: document.querySelector(".topbar"),
@@ -63,7 +47,7 @@ const elements = {
   filterRowTemplate: document.querySelector("#filterRowTemplate")
 };
 
-let state = structuredClone(DEFAULT_STATE);
+let state = normalizeState(DEFAULT_STATE);
 let undoStack = [];
 let redoStack = [];
 let saveTimer;
@@ -73,11 +57,6 @@ let filterDraft = [];
 let contextProfileId = null;
 let contextHeaderId = null;
 let editingHeaderId = null;
-
-function uid(prefix) {
-  if (globalThis.crypto?.randomUUID) return `${prefix}-${crypto.randomUUID()}`;
-  return `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-}
 
 function clone(value) {
   return structuredClone(value);
@@ -95,53 +74,8 @@ function getHeader(headerId) {
   return getActiveProfile().headers.find((header) => header.id === headerId);
 }
 
-function canAppendHeader(name) {
-  return APPENDABLE_REQUEST_HEADERS.has(String(name || "").trim().toLowerCase());
-}
-
 function getActiveIndex() {
   return Math.max(0, state.profiles.findIndex((profile) => profile.id === state.activeProfileId));
-}
-
-function normalizeState(value) {
-  if (!value || !Array.isArray(value.profiles) || value.profiles.length === 0) return clone(DEFAULT_STATE);
-
-  const normalized = {
-    version: 2,
-    globallyEnabled: value.globallyEnabled !== false,
-    activeProfileId: String(value.activeProfileId || value.profiles[0].id),
-    settings: {
-      showComments: value.settings?.showComments === true,
-      alwaysStayEnabled: value.settings?.alwaysStayEnabled === true,
-      floatingTools: value.settings?.floatingTools === true
-    },
-    profiles: value.profiles.slice(0, 20).map((profile, profileIndex) => ({
-      id: String(profile.id || uid("profile")),
-      name: String(profile.name || `Profile ${profileIndex + 1}`).slice(0, 48),
-      color: String(profile.color || PROFILE_COLORS[profileIndex % PROFILE_COLORS.length]),
-      alwaysOn: profile.alwaysOn === true,
-      headers: Array.isArray(profile.headers) ? profile.headers.slice(0, 200).map((header) => ({
-        id: String(header.id || uid("header")),
-        name: String(header.name || ""),
-        value: String(header.value ?? ""),
-        enabled: header.enabled !== false,
-        operation: header.operation === "append" ? "append" : "set",
-        comment: String(header.comment || "").slice(0, 500),
-        showComment: header.showComment === true
-      })) : [],
-      filters: Array.isArray(profile.filters) ? profile.filters.slice(0, 100).map((filter) => ({
-        id: String(filter.id || uid("filter")),
-        pattern: String(filter.pattern || ""),
-        enabled: filter.enabled !== false
-      })) : []
-    }))
-  };
-
-  if (!normalized.profiles.some((profile) => profile.id === normalized.activeProfileId)) {
-    normalized.activeProfileId = normalized.profiles[0].id;
-  }
-
-  return normalized;
 }
 
 function isExtensionPage() {
