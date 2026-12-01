@@ -1,6 +1,7 @@
 const STORAGE_KEY = "headerProfilesState";
 const BACKUP_KEY = "headerProfilesBackups";
 const STATUS_KEY = "headerProfilesStatus";
+const TAB_SCOPE_KEY = "headerProfilesTabScope";
 
 const {
   DEFAULT_STATE,
@@ -9,14 +10,20 @@ const {
   PROFILE_COLORS,
   canAppendHeader,
   compile,
+  emptyScope,
+  isValidDomain,
+  normalizeScope,
   normalizeState,
   parseImport,
   previewForUrl,
+  REQUEST_METHODS,
+  SCOPE_RESOURCE_TYPES,
   uid,
   validateFilter
 } = HeaderRuleCompiler;
 
 const VIEW = new URLSearchParams(location.search).get("view");
+const PARENT_ORIGIN = location.protocol === "file:" ? "*" : location.origin;
 
 const elements = {
   topbar: document.querySelector(".topbar"),
@@ -53,6 +60,12 @@ const elements = {
   noticeBar: document.querySelector("#noticeBar"),
   noticeText: document.querySelector("#noticeText"),
   noticeAction: document.querySelector("#noticeAction"),
+  scopeDialog: document.querySelector("#scopeDialog"),
+  excludedDomainsInput: document.querySelector("#excludedDomainsInput"),
+  methodsList: document.querySelector("#methodsList"),
+  resourceTypesList: document.querySelector("#resourceTypesList"),
+  scopeButton: document.querySelector("#scopeButton"),
+  tabScopeButton: document.querySelector("#tabScopeButton"),
   headerRowTemplate: document.querySelector("#headerRowTemplate"),
   filterRowTemplate: document.querySelector("#filterRowTemplate")
 };
@@ -64,6 +77,8 @@ let toastTimer;
 let draggedHeaderId = null;
 let dragCommitted = false;
 let targetTabId = null;
+let tabScope = null;
+let scopeDraft = null;
 let filterDraft = [];
 let contextProfileId = null;
 let contextHeaderId = null;
@@ -134,7 +149,7 @@ let saveChain = Promise.resolve();
 function saveNow() {
   saveChain = saveChain
     .then(() => persistState())
-    .catch((error) => showToast(`Save failed: ${error.message}`, true));
+    .catch((error) => showToast(`保存失败：${error.message}`, true));
   return saveChain;
 }
 
@@ -215,7 +230,7 @@ function adoptRemoteState(incoming) {
   state = normalizeState(incoming);
   renderAll();
   restoreFocus(focus);
-  showToast("Updated from another window");
+  showToast("已同步另一个窗口的修改");
 }
 
 function watchStorage() {
@@ -224,6 +239,11 @@ function watchStorage() {
     if (areaName === "session" && changes[STATUS_KEY]) {
       serverStatus = changes[STATUS_KEY].newValue || null;
       renderNotice();
+      return;
+    }
+    if (areaName === "session" && changes[TAB_SCOPE_KEY]) {
+      tabScope = changes[TAB_SCOPE_KEY].newValue || null;
+      renderTabScope();
       return;
     }
     if (areaName !== "local" || !changes[STORAGE_KEY]) return;
@@ -271,10 +291,10 @@ function renderNotice() {
   const problems = currentIssues.warnings;
   const notices = [];
 
-  if (failure) notices.push({ level: "error", text: `Chrome rejected the last update: ${failure}` });
-  if (rejected.length) notices.push({ level: "error", text: `${rejected.length} rule(s) were rejected by Chrome and skipped.` });
-  if (!state.globallyEnabled) notices.push({ level: "warn", text: "All header rules are paused." });
-  if (problems.length) notices.push({ level: "warn", text: `${problems.length} configuration issue(s) need attention.` });
+  if (failure) notices.push({ level: "error", text: `Chrome 拒绝了最近一次更新：${failure}` });
+  if (rejected.length) notices.push({ level: "error", text: `${rejected.length} 条规则被 Chrome 拒绝并跳过。` });
+  if (!state.globallyEnabled) notices.push({ level: "warn", text: "所有请求头规则已暂停。" });
+  if (problems.length) notices.push({ level: "warn", text: `${problems.length} 个配置问题需要处理。` });
 
   if (notices.length === 0) {
     elements.noticeBar.hidden = true;
@@ -287,7 +307,7 @@ function renderNotice() {
   elements.noticeBar.hidden = false;
   elements.noticeBar.classList.toggle("error", level === "error");
   elements.noticeText.textContent = notices.map((entry) => entry.text).join("  ·  ");
-  elements.noticeAction.textContent = canEnable ? "Enable" : "Review";
+  elements.noticeAction.textContent = canEnable ? "启用" : "查看";
   elements.noticeAction.dataset.action = canEnable ? "enable" : "review";
 }
 
@@ -298,11 +318,11 @@ function showIssues() {
 
   const statusBits = [];
   if (serverStatus) {
-    statusBits.push(`${serverStatus.appliedRuleCount} rule(s) applied`);
+    statusBits.push(`已应用 ${serverStatus.appliedRuleCount} 条规则`);
     if (serverStatus.at) statusBits.push(new Date(serverStatus.at).toLocaleTimeString());
-    if (serverStatus.warningCount) statusBits.push(`${serverStatus.warningCount} compiler warning(s)`);
+    if (serverStatus.warningCount) statusBits.push(`${serverStatus.warningCount} 个编译告警`);
   } else {
-    statusBits.push("Rule status unavailable");
+    statusBits.push("规则状态不可用");
   }
   intro.textContent = statusBits.join(" · ");
   box.append(intro);
@@ -323,13 +343,13 @@ function showIssues() {
   if (serverStatus?.rejected?.length) {
     const title = document.createElement("p");
     title.className = "feature-intro";
-    title.textContent = "Rules Chrome refused:";
+    title.textContent = "被 Chrome 拒绝的规则：";
     const pre = document.createElement("pre");
     pre.textContent = JSON.stringify(serverStatus.rejected, null, 2);
     box.append(title, pre);
   }
 
-  showFeatureDialog("Configuration issues", box);
+  showFeatureDialog("配置问题", box);
 }
 
 async function loadStatus() {
@@ -346,6 +366,7 @@ function renderAll() {
   applyRowIssues();
   renderGlobalState();
   renderMenuChecks();
+  renderTabScope();
   updateHistoryButtons();
   renderNotice();
 }
@@ -364,7 +385,7 @@ function renderProfileRail() {
     button.dataset.profileId = profile.id;
     button.setAttribute("aria-label", profile.name);
     button.classList.toggle("auto", profile.autoActivate);
-    button.title = profile.autoActivate ? `${profile.name} · auto on URL filters` : profile.name;
+    button.title = profile.autoActivate ? `${profile.name} · 按 URL 过滤自动生效` : profile.name;
 
     const circle = document.createElement("span");
     circle.className = "profile-circle";
@@ -417,7 +438,7 @@ function renderDrawerProfileList(query = elements.profileSearchInput.value.trim(
     if (profile.autoActivate) {
       const badge = document.createElement("span");
       badge.className = "drawer-profile-auto";
-      badge.textContent = "AUTO";
+      badge.textContent = "自动";
       label.append(badge);
     }
 
@@ -451,44 +472,45 @@ function renderHeaderSection() {
     value.value = removing ? "" : header.value;
     value.maxLength = LIMITS.valueLength;
     value.disabled = removing;
-    value.placeholder = removing ? "Header will be removed" : "Header value";
+    value.placeholder = removing ? "该请求头将被删除" : "请求头值";
     comment.value = header.comment;
     comment.maxLength = LIMITS.commentLength;
     row.classList.toggle("has-comment", state.settings.showComments || header.showComment);
     row.classList.toggle("append-operation", header.operation === "append");
     row.classList.toggle("remove-operation", removing);
     value.title = removing
-      ? "Remove operation: Chrome deletes this header"
-      : header.operation === "append" ? "Append operation" : "Override operation";
+      ? "删除操作：Chrome 会移除该请求头"
+      : header.operation === "append" ? "追加操作" : "覆盖操作";
     name.classList.toggle("invalid", Boolean(header.name) && !HEADER_NAME_PATTERN.test(header.name));
 
     elements.headersList.append(row);
   });
 
   const activeFilters = profile.filters.filter((filter) => filter.enabled && validateFilter(filter.pattern).ok);
-  if (activeFilters.length === 0) {
-    elements.scopeCopy.textContent = "Your modifications are being applied to all requests. Add a filter to limit the modification to certain URLs or tabs.";
-  } else {
-    elements.scopeCopy.textContent = `Your modifications are limited by ${activeFilters.length} URL filter${activeFilters.length === 1 ? "" : "s"}. Only matching requests will be changed.`;
-  }
+  const scope = profile.scope || emptyScope();
+  const scopeParts = [activeFilters.length ? `${activeFilters.length} 个 URL 过滤` : "所有 URL"];
+  if (scope.excludedDomains.length) scopeParts.push(`排除 ${scope.excludedDomains.length} 个域名`);
+  if (scope.methods.length) scopeParts.push(scope.methods.map((method) => method.toUpperCase()).join("/"));
+  if (scope.resourceTypes.length) scopeParts.push(`${scope.resourceTypes.length} 种资源类型`);
+  elements.scopeCopy.textContent = `修改作用于 ${scopeParts.join(" · ")}，只有匹配的请求会被改动。`;
 }
 
 function renderMenuChecks() {
   const commentsButton = elements.moreMenu.querySelector('[data-menu-action="show-comments"]');
   const enabledButton = elements.moreMenu.querySelector('[data-menu-action="always-enabled"]');
-  if (commentsButton) commentsButton.textContent = `${state.settings.showComments ? "☑" : "□"} Show comments`;
-  if (enabledButton) enabledButton.textContent = `${state.settings.alwaysStayEnabled ? "☑" : "□"} Always stay enabled`;
+  if (commentsButton) commentsButton.textContent = `${state.settings.showComments ? "☑" : "□"} 显示备注`;
+  if (enabledButton) enabledButton.textContent = `${state.settings.alwaysStayEnabled ? "☑" : "□"} 始终保持启用`;
   const floatingStatus = document.querySelector('[data-drawer-action="floating"] em');
-  if (floatingStatus) floatingStatus.textContent = state.settings.floatingTools ? "On" : "Off";
+  if (floatingStatus) floatingStatus.textContent = state.settings.floatingTools ? "开" : "关";
 }
 
 function renderGlobalState() {
   elements.topbar.classList.toggle("is-paused", !state.globallyEnabled);
-  elements.globalToggleButton.setAttribute("aria-label", state.globallyEnabled ? "Pause all modifications" : "Resume all modifications");
-  elements.globalToggleButton.title = state.globallyEnabled ? "Pause all modifications" : "Resume all modifications";
+  elements.globalToggleButton.setAttribute("aria-label", state.globallyEnabled ? "暂停全部修改" : "恢复全部修改");
+  elements.globalToggleButton.title = state.globallyEnabled ? "暂停全部修改" : "恢复全部修改";
   const visibilityButton = document.querySelector(".visibility-icon");
-  visibilityButton.setAttribute("aria-label", state.globallyEnabled ? "Disable all rules" : "Enable all rules");
-  visibilityButton.title = state.globallyEnabled ? "Disable all rules" : "Enable all rules";
+  visibilityButton.setAttribute("aria-label", state.globallyEnabled ? "停用所有规则" : "启用所有规则");
+  visibilityButton.title = state.globallyEnabled ? "停用所有规则" : "启用所有规则";
 }
 
 function renderFilterDraft() {
@@ -518,7 +540,7 @@ function showToast(message, error = false) {
   toastTimer = setTimeout(() => elements.toast.classList.remove("visible"), 2200);
 }
 
-function askConfirm({ title, body, accept = "Delete", danger = true }) {
+function askConfirm({ title, body, accept = "删除", danger = true }) {
   return new Promise((resolve) => {
     elements.confirmTitle.textContent = title;
     elements.confirmBody.textContent = body;
@@ -550,23 +572,31 @@ async function backupState(reason) {
     list.unshift({ at: Date.now(), reason, state: clone(state) });
     await chrome.storage.local.set({ [BACKUP_KEY]: list.slice(0, 5) });
   } catch (error) {
-    console.warn("Unable to store configuration backup", error);
+    console.warn("无法保存配置备份", error);
   }
 }
 
 async function restoreLatestBackup() {
   const list = await readBackups();
   if (list.length === 0) {
-    showToast("No backup available yet", true);
+    showToast("还没有可用的备份", true);
     return;
   }
 
   const latest = list[0];
   const when = new Date(latest.at).toLocaleString();
+  const reasonLabel = (() => {
+    const reason = String(latest.reason || "");
+    if (reason === "reset") return "重置前";
+    if (reason === "import") return "导入前";
+    if (reason === "before-restore") return "恢复前";
+    if (reason.startsWith("delete:")) return `删除“${reason.slice(7)}”前`;
+    return reason;
+  })();
   const confirmed = await askConfirm({
-    title: "Restore the last backup?",
-    body: `Backup from ${when} (${latest.reason}). The current configuration is backed up first, so this is reversible.`,
-    accept: "Restore",
+    title: "恢复上次备份？",
+    body: `备份时间 ${when}（${reasonLabel}）。恢复前会先备份当前配置，可再次回滚。`,
+    accept: "恢复",
     danger: false
   });
   if (!confirmed) return;
@@ -575,12 +605,12 @@ async function restoreLatestBackup() {
   state = normalizeState(latest.state);
   renderAll();
   saveNow();
-  showToast("Backup restored");
+  showToast("备份已恢复");
 }
 
 function addHeader() {
   if (getActiveProfile().headers.length >= LIMITS.headers) {
-    showToast(`A profile can hold at most ${LIMITS.headers} header rows`, true);
+    showToast(`一个配置最多 ${LIMITS.headers} 行请求头`, true);
     return;
   }
 
@@ -595,7 +625,7 @@ function addHeader() {
 
 function addProfile(sourceProfile = null) {
   if (state.profiles.length >= LIMITS.profiles) {
-    showToast(`At most ${LIMITS.profiles} profiles are supported`, true);
+    showToast(`最多支持 ${LIMITS.profiles} 个配置`, true);
     return;
   }
 
@@ -604,13 +634,13 @@ function addProfile(sourceProfile = null) {
   const newProfile = sourceProfile ? {
     ...clone(sourceProfile),
     id: uid("profile"),
-    name: `${sourceProfile.name} copy`.slice(0, LIMITS.profileNameLength),
+    name: `${sourceProfile.name} 副本`.slice(0, LIMITS.profileNameLength),
     alwaysOn: false,
     headers: sourceProfile.headers.map((header) => ({ ...clone(header), id: uid("header") })),
     filters: sourceProfile.filters.map((filter) => ({ ...clone(filter), id: uid("filter") }))
   } : {
     id: uid("profile"),
-    name: `Profile ${profileNumber}`,
+    name: `配置 ${profileNumber}`,
     color: PROFILE_COLORS[(profileNumber - 1) % PROFILE_COLORS.length],
     alwaysOn: false,
     headers: [],
@@ -630,7 +660,7 @@ function deleteActiveProfile() {
 
 async function deleteProfile(profileId) {
   if (state.profiles.length === 1) {
-    showToast("At least one profile is required", true);
+    showToast("至少需要保留一个配置", true);
     return false;
   }
 
@@ -638,9 +668,9 @@ async function deleteProfile(profileId) {
   if (!profile) return false;
 
   const confirmed = await askConfirm({
-    title: `Delete "${profile.name}"?`,
-    body: `Removes ${profile.headers.length} header row(s) and ${profile.filters.length} URL filter(s). A backup is saved first, so it stays recoverable.`,
-    accept: "Delete profile"
+    title: `删除“${profile.name}”？`,
+    body: `将删除 ${profile.headers.length} 行请求头、${profile.filters.length} 个 URL 过滤。会先自动备份，可恢复。`,
+    accept: "删除配置"
   });
   if (!confirmed) return false;
 
@@ -659,9 +689,9 @@ async function deleteProfile(profileId) {
 
 async function resetEverything() {
   const confirmed = await askConfirm({
-    title: "Reset everything?",
-    body: "All profiles, headers and filters are replaced with the shipped defaults. A backup is saved first.",
-    accept: "Reset"
+    title: "全部重置？",
+    body: "所有配置、请求头与过滤都会替换为默认值，会先自动备份。",
+    accept: "重置"
   });
   if (!confirmed) return;
 
@@ -670,7 +700,7 @@ async function resetEverything() {
   state = normalizeState(DEFAULT_STATE);
   renderAll();
   saveNow();
-  showToast("Configuration reset · backup saved");
+  showToast("配置已重置，已保存备份");
 }
 
 function moveProfile(profileId, direction) {
@@ -701,12 +731,12 @@ function sortProfiles() {
   state.profiles.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
   renderAll();
   saveNow();
-  showToast("Profiles sorted by name");
+  showToast("已按名称排序");
 }
 
 function toggleGlobalState() {
   if (state.globallyEnabled && state.settings.alwaysStayEnabled) {
-    showToast("Always stay enabled is on");
+    showToast("已开启“始终保持启用”");
     return;
   }
   snapshotForHistory();
@@ -726,7 +756,7 @@ function exportConfiguration() {
   anchor.download = "header-profiles.json";
   anchor.click();
   URL.revokeObjectURL(url);
-  showToast("Configuration exported");
+  showToast("配置已导出");
 }
 
 function undo() {
@@ -746,6 +776,13 @@ function redo() {
 }
 
 function openDrawer() {
+  document.body.classList.add("drawer-open");
+  if (VIEW === "popup" && window.parent !== window) {
+    window.parent.postMessage(
+      { type: "profile-drawer", open: true },
+      PARENT_ORIGIN
+    );
+  }
   elements.drawer.classList.add("open");
   elements.drawerBackdrop.classList.add("open");
   elements.drawer.setAttribute("aria-hidden", "false");
@@ -755,6 +792,13 @@ function openDrawer() {
 }
 
 function closeDrawer() {
+  document.body.classList.remove("drawer-open");
+  if (VIEW === "popup" && window.parent !== window) {
+    window.parent.postMessage(
+      { type: "profile-drawer", open: false },
+      PARENT_ORIGIN
+    );
+  }
   elements.drawer.classList.remove("open");
   elements.drawerBackdrop.classList.remove("open");
   elements.drawer.setAttribute("aria-hidden", "true");
@@ -781,14 +825,14 @@ function openProfileContextMenu(profileId, x, y) {
   contextProfileId = profileId;
   const index = state.profiles.findIndex((item) => item.id === profileId);
   const alwaysButton = elements.profileContextMenu.querySelector('[data-profile-action="always-on"]');
-  alwaysButton.textContent = `${profile.alwaysOn ? "☑" : "□"} Always stay on`;
+  alwaysButton.textContent = `${profile.alwaysOn ? "☑" : "□"} 始终生效`;
   alwaysButton.setAttribute("aria-checked", String(profile.alwaysOn));
 
   const autoButton = elements.profileContextMenu.querySelector('[data-profile-action="auto"]');
-  autoButton.textContent = `${profile.autoActivate ? "☑" : "□"} Auto-activate on URL filters`;
+  autoButton.textContent = `${profile.autoActivate ? "☑" : "□"} 按 URL 过滤自动生效`;
   autoButton.setAttribute("aria-checked", String(profile.autoActivate));
   autoButton.disabled = profile.alwaysOn;
-  autoButton.title = profile.alwaysOn ? "Turn off “Always stay on” first" : "Applies only to requests matching this profile's URL filters";
+  autoButton.title = profile.alwaysOn ? "请先关闭“始终生效”" : "只作用于匹配该配置 URL 过滤的请求";
   elements.profileContextMenu.querySelector('[data-profile-action="delete"]').disabled = state.profiles.length === 1;
   elements.profileContextMenu.querySelector('[data-profile-action="up"]').disabled = index === 0;
   elements.profileContextMenu.querySelector('[data-profile-action="down"]').disabled = index === state.profiles.length - 1;
@@ -805,17 +849,17 @@ function openHeaderContextMenu(headerId, x, y) {
   const appendButton = elements.headerContextMenu.querySelector('[data-header-action="append"]');
   const removeButton = elements.headerContextMenu.querySelector('[data-header-action="remove"]');
   const onlyButton = elements.headerContextMenu.querySelector('[data-header-action="only"]');
-  removeButton.textContent = `${header.operation === "remove" ? "☑" : "□"} Remove instead of override`;
+  removeButton.textContent = `${header.operation === "remove" ? "☑" : "□"} 删除而不是覆盖`;
   const name = header.name.trim().toLowerCase();
   const sameName = name
     ? getActiveProfile().headers.filter((item) => item.id !== header.id && item.name.trim().toLowerCase() === name)
     : [];
   onlyButton.disabled = sameName.length === 0;
-  onlyButton.title = onlyButton.disabled ? "No other row uses this header name" : "";
-  commentButton.textContent = `${header.showComment ? "☑" : "□"} Show comment`;
-  appendButton.textContent = `${header.operation === "append" ? "☑" : "□"} Append instead of override`;
+  onlyButton.title = onlyButton.disabled ? "没有其它行使用该请求头名称" : "";
+  commentButton.textContent = `${header.showComment ? "☑" : "□"} 显示备注`;
+  appendButton.textContent = `${header.operation === "append" ? "☑" : "□"} 追加而不是覆盖`;
   appendButton.disabled = !canAppendHeader(header.name);
-  appendButton.title = appendButton.disabled ? "Chrome does not allow append for this request header" : "";
+  appendButton.title = appendButton.disabled ? "Chrome 不允许对该请求头使用追加" : "";
   elements.headerContextMenu.querySelector('[data-header-action="up"]').disabled = index === 0;
   elements.headerContextMenu.querySelector('[data-header-action="down"]').disabled = index === getActiveProfile().headers.length - 1;
   elements.profileContextMenu.hidden = true;
@@ -851,9 +895,17 @@ async function rememberTargetTab() {
 async function resolveTargetTab() {
   if (!isExtensionPage()) return null;
 
+  // The active tab is the tab the popup belongs to; in the options page it is
+  // the options tab itself, which is not reloadable and falls through.
+  try {
+    const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (isReloadableTab(active)) return active;
+  } catch (error) {
+    // Tabs API unavailable; try the remembered tab below.
+  }
+
   const candidates = [];
   if (Number.isFinite(targetTabId)) candidates.push(targetTabId);
-
   try {
     const stored = await chrome.storage.session.get("headerProfilesTargetTab");
     if (Number.isFinite(stored.headerProfilesTargetTab)) candidates.push(stored.headerProfilesTargetTab);
@@ -866,14 +918,11 @@ async function resolveTargetTab() {
       const tab = await chrome.tabs.get(id);
       if (isReloadableTab(tab)) return tab;
     } catch (error) {
-      // The tab was closed; fall through to the active tab.
+      // The tab was closed; keep looking.
     }
   }
 
   try {
-    const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (isReloadableTab(active)) return active;
-
     const tabs = (await chrome.tabs.query({ currentWindow: true })).filter(isReloadableTab);
     tabs.sort((left, right) => (right.lastAccessed || 0) - (left.lastAccessed || 0));
     return tabs[0] || null;
@@ -885,7 +934,7 @@ async function resolveTargetTab() {
 async function reloadTargetTab() {
   const tab = await resolveTargetTab();
   if (!tab) {
-    showToast("No http(s) page to reload — open one first", true);
+    showToast("没有可刷新的 http(s) 页面，请先打开一个", true);
     return;
   }
 
@@ -897,34 +946,227 @@ async function reloadTargetTab() {
     } catch (error) {
       // Keep the raw URL when it cannot be parsed.
     }
-    showToast(`Reloaded ${host}`);
+    showToast(`已刷新 ${host}`);
   } catch (error) {
-    showToast(`Reload failed: ${error.message}`, true);
+    showToast(`刷新失败：${error.message}`, true);
   }
+}
+
+function renderScopeChips() {
+  const typeLabels = {
+    main_frame: "文档",
+    sub_frame: "框架",
+    xmlhttprequest: "XHR",
+    script: "脚本",
+    stylesheet: "CSS",
+    image: "图片",
+    font: "字体",
+    media: "媒体",
+    websocket: "WebSocket",
+    object: "对象",
+    ping: "PING",
+    csp_report: "CSP",
+    other: "其他"
+  };
+
+  elements.methodsList.replaceChildren();
+  for (const method of REQUEST_METHODS) {
+    const label = document.createElement("label");
+    label.className = "chip";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.value = method;
+    input.checked = scopeDraft.methods.includes(method);
+    input.addEventListener("change", () => {
+      scopeDraft.methods = input.checked
+        ? [...new Set([...scopeDraft.methods, method])]
+        : scopeDraft.methods.filter((item) => item !== method);
+      label.classList.toggle("checked", input.checked);
+    });
+    label.classList.toggle("checked", input.checked);
+    const text = document.createElement("span");
+    text.textContent = method.toUpperCase();
+    label.append(input, text);
+    elements.methodsList.append(label);
+  }
+
+  elements.resourceTypesList.replaceChildren();
+  // Keep imported/hand-edited values selectable even when they are outside the
+  // curated list, otherwise they can never be removed again.
+  const availableTypes = [...new Set([...SCOPE_RESOURCE_TYPES, ...scopeDraft.resourceTypes])];
+  for (const type of availableTypes) {
+    const label = document.createElement("label");
+    label.className = "chip";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.value = type;
+    input.checked = scopeDraft.resourceTypes.includes(type);
+    input.addEventListener("change", () => {
+      scopeDraft.resourceTypes = input.checked
+        ? [...new Set([...scopeDraft.resourceTypes, type])]
+        : scopeDraft.resourceTypes.filter((item) => item !== type);
+      label.classList.toggle("checked", input.checked);
+    });
+    label.classList.toggle("checked", input.checked);
+    const text = document.createElement("span");
+    text.textContent = typeLabels[type] || type.toUpperCase();
+    label.append(input, text);
+    elements.resourceTypesList.append(label);
+  }
+}
+
+function openScope() {
+  const scope = getActiveProfile().scope || emptyScope();
+  scopeDraft = {
+    excludedDomains: [...scope.excludedDomains],
+    methods: [...scope.methods],
+    resourceTypes: [...scope.resourceTypes]
+  };
+  elements.excludedDomainsInput.value = scopeDraft.excludedDomains.join("\n");
+  renderScopeChips();
+  if (elements.scopeDialog.open) elements.scopeDialog.close();
+  elements.scopeDialog.showModal();
+}
+
+function saveScope() {
+  const lines = elements.excludedDomainsInput.value
+    .split(/[\n,]/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  const normalized = normalizeScope({
+    excludedDomains: lines,
+    methods: [...scopeDraft.methods],
+    resourceTypes: [...scopeDraft.resourceTypes]
+  });
+
+  const ignoredDomains = lines.length - normalized.excludedDomains.length;
+  const ignoredTypes = scopeDraft.resourceTypes.length - normalized.resourceTypes.length;
+
+  snapshotForHistory();
+  const profile = getActiveProfile();
+  profile.scope = normalized;
+  elements.scopeDialog.close();
+  renderAll();
+  saveNow();
+
+  const ignored = ignoredDomains + ignoredTypes;
+  showToast(
+    ignored > 0
+      ? `范围已保存 · 忽略 ${ignored} 条非法/重复/超限项`
+      : "范围已保存",
+    ignored > 0
+  );
+}
+
+async function readTabScope() {
+  if (!isExtensionPage()) return null;
+  try {
+    const stored = await chrome.storage.session.get(TAB_SCOPE_KEY);
+    return stored[TAB_SCOPE_KEY] || null;
+  } catch (error) {
+    return null;
+  }
+}
+
+function renderTabScope() {
+  const active = Number.isFinite(tabScope?.tabId);
+  elements.tabScopeButton.setAttribute("aria-pressed", String(active));
+  elements.tabScopeButton.textContent = active ? "所有标签页" : "仅此标签页";
+  elements.tabScopeButton.title = active
+    ? "取消标签页限制"
+    : "只修改来自此标签页的请求";
+}
+
+async function resolveScopeTab() {
+  try {
+    const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+    return isReloadableTab(active) ? active : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+async function toggleTabScope() {
+  if (!isExtensionPage()) {
+    showToast("仅在扩展环境下可用", true);
+    return;
+  }
+
+  if (Number.isFinite(tabScope?.tabId)) {
+    try {
+      await chrome.storage.session.remove(TAB_SCOPE_KEY);
+    } catch (error) {
+      showToast(`无法取消标签页限制：${error.message}`, true);
+      return;
+    }
+    tabScope = null;
+    renderTabScope();
+    showToast("已取消标签页限制");
+    return;
+  }
+
+  if (VIEW !== "popup") {
+    showToast("“仅此标签页”请在扩展弹窗里使用", true);
+    return;
+  }
+
+  const tab = await resolveScopeTab();
+  if (!tab) {
+    showToast("请先打开一个 http(s) 页面", true);
+    return;
+  }
+
+  let host = "此标签页";
+  try {
+    host = new URL(tab.url).host;
+  } catch (error) {
+    // Keep the fallback label when the URL cannot be parsed.
+  }
+
+  const next = { tabId: tab.id, at: Date.now() };
+  try {
+    await chrome.storage.session.set({ [TAB_SCOPE_KEY]: next });
+  } catch (error) {
+    showToast(`无法限制到该标签页：${error.message}`, true);
+    return;
+  }
+  tabScope = next;
+  renderTabScope();
+  showToast(`请求头现在只作用于 ${host}`);
 }
 
 function renderUrlPreview(url, output) {
   output.replaceChildren();
 
   if (!url) {
-    output.textContent = "Enter a URL to see which headers would be sent.";
+    output.textContent = "输入一个 URL，查看最终会发送哪些请求头。";
     return;
   }
 
-  const preview = previewForUrl(state, url);
+  const preview = previewForUrl(state, url, {
+    tabIds: Number.isFinite(tabScope?.tabId) ? [tabScope.tabId] : []
+  });
   const summary = document.createElement("p");
   summary.className = "feature-intro";
   summary.textContent = preview.globallyEnabled
-    ? `${preview.rules.length} of ${preview.totalRules} compiled rule(s) match this URL.`
-    : "All rules are paused, so this request would not be modified.";
+    ? `该 URL 命中 ${preview.rules.length}/${preview.totalRules} 条规则。`
+    : "所有规则已暂停，该请求不会被修改。";
   output.append(summary);
+
+  if (preview.hasMethodScope) {
+    const hint = document.createElement("p");
+    hint.className = "scope-hint";
+    hint.textContent = "提示：请求方法与资源类型无法从 URL 推断，预览只按 URL 和排除域名判断。";
+    output.append(hint);
+  }
 
   if (preview.headers.length === 0) {
     const empty = document.createElement("p");
     empty.className = "feature-intro";
     empty.textContent = preview.globallyEnabled
-      ? "No enabled header row would be sent for this URL."
-      : "Enable the extension to apply headers.";
+      ? "该 URL 不会发送任何启用的请求头。"
+      : "启用扩展后才会应用请求头。";
     output.append(empty);
     return;
   }
@@ -933,7 +1175,7 @@ function renderUrlPreview(url, output) {
   table.className = "preview-table";
   const head = document.createElement("thead");
   const headRow = document.createElement("tr");
-  for (const label of ["Header", "Operation", "Value"]) {
+  for (const label of ["请求头", "操作", "值"]) {
     const cell = document.createElement("th");
     cell.textContent = label;
     headRow.append(cell);
@@ -957,7 +1199,7 @@ function renderUrlPreview(url, output) {
 
   const details = document.createElement("details");
   const label = document.createElement("summary");
-  label.textContent = `Matched rules (${preview.rules.length})`;
+  label.textContent = `命中的规则（${preview.rules.length}）`;
   const raw = document.createElement("pre");
   raw.textContent = JSON.stringify(preview.rules, null, 2);
   details.append(label, raw);
@@ -966,7 +1208,7 @@ function renderUrlPreview(url, output) {
   if (preview.warnings.length > 0) {
     const note = document.createElement("p");
     note.className = "feature-intro";
-    note.textContent = `${preview.warnings.length} configuration issue(s) still apply — see the banner for details.`;
+    note.textContent = `还有 ${preview.warnings.length} 个配置问题，详见顶部提示。`;
     output.append(note);
   }
 }
@@ -977,7 +1219,7 @@ async function showRuleTest() {
 
   const field = document.createElement("label");
   field.className = "test-url-label";
-  field.textContent = "URL to check";
+  field.textContent = "要检查的 URL";
   const input = document.createElement("input");
   input.type = "url";
   input.className = "test-url-input";
@@ -993,7 +1235,7 @@ async function showRuleTest() {
   const check = document.createElement("button");
   check.type = "button";
   check.className = "primary-button";
-  check.textContent = "Check";
+  check.textContent = "检查";
   actions.append(check);
 
   const output = document.createElement("div");
@@ -1008,15 +1250,15 @@ async function showRuleTest() {
   });
 
   container.append(field, actions, output);
-  showFeatureDialog("Test my headers", container);
+  showFeatureDialog("测试我的请求头", container);
   run();
   setTimeout(() => input.focus(), 50);
 }
 
 function showShortcuts() {
   const box = document.createElement("div");
-  box.innerHTML = "<p><kbd>⌘/Ctrl Z</kbd> Undo</p><p><kbd>⌘/Ctrl ⇧ Z</kbd> Redo</p><p><kbd>Esc</kbd> Close menu or dialog</p><p><kbd>Right-click</kbd> Profile actions</p>";
-  showFeatureDialog("Keyboard shortcuts", box);
+  box.innerHTML = "<p><kbd>⌘/Ctrl Z</kbd> 撤销</p><p><kbd>⌘/Ctrl ⇧ Z</kbd> 重做</p><p><kbd>Esc</kbd> 关闭菜单或对话框</p><p><kbd>右键</kbd> 配置操作</p>";
+  showFeatureDialog("键盘快捷键", box);
 }
 
 function updateEditorOperationHelp() {
@@ -1028,13 +1270,13 @@ function updateEditorOperationHelp() {
 
   let help;
   if (select.value === "remove") {
-    help = "Chrome deletes this header from matching requests; the value is ignored.";
+    help = "Chrome 会从匹配的请求中删除该请求头，值会被忽略。";
   } else if (select.value === "append") {
-    help = "Chrome appends this value to the existing header.";
+    help = "Chrome 会把该值追加到现有请求头后面。";
   } else if (allowed) {
-    help = "Override replaces the value. Append is also available for this header.";
+    help = "覆盖会替换原值；该请求头也支持追加。";
   } else {
-    help = "Append is unavailable for this header; Chrome only permits it for a limited allowlist.";
+    help = "该请求头不支持追加，Chrome 只允许对少量请求头追加。";
   }
   document.querySelector("#editorOperationHelp").textContent = help;
   document.querySelector("#editorHeaderValue").disabled = select.value === "remove";
@@ -1250,9 +1492,9 @@ document.querySelector(".drawer-tools").addEventListener("click", (event) => {
   if (action === "floating") {
     snapshotForHistory();
     state.settings.floatingTools = !state.settings.floatingTools;
-    event.target.closest("button").querySelector("em").textContent = state.settings.floatingTools ? "On" : "Off";
+    event.target.closest("button").querySelector("em").textContent = state.settings.floatingTools ? "开" : "关";
     saveNow();
-    showToast(`Floating tools ${state.settings.floatingTools ? "enabled" : "disabled"}`);
+    showToast(`悬浮工具${state.settings.floatingTools ? "已开启" : "已关闭"}`);
   }
   if (action === "help") {
     closeDrawer();
@@ -1282,7 +1524,7 @@ elements.profileContextMenu.addEventListener("click", (event) => {
     if (profile.autoActivate) {
       const hasFilters = profile.filters.some((filter) => filter.enabled && validateFilter(filter.pattern).ok);
       if (!hasFilters) {
-        showToast("Add a URL filter so this profile only applies there", true);
+        showToast("请添加 URL 过滤，否则不会生效", true);
         if (profile.id === state.activeProfileId) openFilters();
       }
     }
@@ -1329,7 +1571,7 @@ elements.headerContextMenu.addEventListener("click", (event) => {
     header.enabled = true;
     renderAll();
     saveNow();
-    showToast(`Only "${header.value}" will be sent for ${header.name.trim()}`);
+    showToast(`只会发送 ${header.name.trim()} = "${header.value}"`);
   }
   if (action === "up") moveHeader(header.id, -1);
   if (action === "down") moveHeader(header.id, 1);
@@ -1370,10 +1612,17 @@ function openFilters() {
 }
 
 document.querySelector("#filterButton").addEventListener("click", openFilters);
+elements.scopeButton.addEventListener("click", openScope);
+elements.tabScopeButton.addEventListener("click", () => void toggleTabScope());
+
+document.querySelector("#saveScopeButton").addEventListener("click", (event) => {
+  event.preventDefault();
+  saveScope();
+});
 
 document.querySelector("#addFilterButton").addEventListener("click", () => {
   if (filterDraft.length >= LIMITS.filters) {
-    showToast(`A profile can hold at most ${LIMITS.filters} URL filters`, true);
+    showToast(`一个配置最多 ${LIMITS.filters} 个 URL 过滤`, true);
     return;
   }
 
@@ -1427,7 +1676,7 @@ document.querySelector("#saveFiltersButton").addEventListener("click", (event) =
   applyRowIssues();
   renderNotice();
   saveNow();
-  if (skipped > 0) showToast(`${skipped} invalid URL filter(s) were skipped`, true);
+  if (skipped > 0) showToast(`${skipped} 个非法 URL 过滤已跳过`, true);
 });
 
 elements.noticeAction.addEventListener("click", () => {
@@ -1494,11 +1743,11 @@ document.querySelector("#saveHeaderEditorButton").addEventListener("click", (eve
   if (!header) return;
   const name = document.querySelector("#editorHeaderName").value.trim();
   if (!name) {
-    showToast("Header name is required", true);
+    showToast("请求头名称不能为空", true);
     return;
   }
   if (!HEADER_NAME_PATTERN.test(name)) {
-    showToast("Invalid header name", true);
+    showToast("请求头名称不合法", true);
     return;
   }
   snapshotForHistory();
@@ -1526,20 +1775,20 @@ elements.importInput.addEventListener("change", async () => {
   try {
     const { state: imported, source, skippedFilters } = parseImport(await file.text());
     const sourceLabel = source === "modheader"
-      ? "a ModHeader export"
+      ? "ModHeader 导出"
       : source === "curl"
-        ? "a curl command"
-        : "a Header Profiles export";
+        ? "curl 命令"
+        : "Header Profiles 导出";
 
-    const notes = [`Detected ${sourceLabel}. This replaces the current ${state.profiles.length} profile(s).`];
-    if (!imported.globallyEnabled) notes.push("The import starts paused.");
-    if (skippedFilters > 0) notes.push(`${skippedFilters} regex filter(s) cannot be expressed as Chrome URL filters and were skipped.`);
-    notes.push("A backup is saved first.");
+    const notes = [`检测到${sourceLabel}，将替换当前 ${state.profiles.length} 个配置。`];
+    if (!imported.globallyEnabled) notes.push("导入后会保持暂停状态。");
+    if (skippedFilters > 0) notes.push(`${skippedFilters} 个正则过滤无法转换为 Chrome URL 过滤，已跳过。`);
+    notes.push("会先自动备份。");
 
     const confirmed = await askConfirm({
-      title: `Import ${imported.profiles.length} profile(s)?`,
+      title: `导入 ${imported.profiles.length} 个配置？`,
       body: notes.join(" "),
-      accept: "Import",
+      accept: "导入",
       danger: false
     });
     if (!confirmed) return;
@@ -1549,9 +1798,9 @@ elements.importInput.addEventListener("change", async () => {
     state = imported;
     renderAll();
     saveNow();
-    showToast(`Imported ${imported.profiles.length} profile(s) from ${sourceLabel}`);
+    showToast(`已从${sourceLabel}导入 ${imported.profiles.length} 个配置`);
   } catch (error) {
-    showToast(`Import failed: ${error.message}`, true);
+    showToast(`导入失败：${error.message}`, true);
   }
 });
 
@@ -1580,8 +1829,12 @@ loadState()
     watchStorage();
     void rememberTargetTab();
     renderAll();
+    readTabScope().then((scope) => {
+      tabScope = scope;
+      renderTabScope();
+    });
     if (!isExtensionPage()) {
-      showToast("Preview mode · load as a Chrome extension to apply headers");
+      showToast("预览模式：加载为 Chrome 扩展后才会真正生效");
     } else {
       loadStatus()
         .then((status) => {
@@ -1594,5 +1847,5 @@ loadState()
   .catch((error) => {
     state = normalizeState(DEFAULT_STATE);
     renderAll();
-    showToast(`Using default configuration: ${error.message}`, true);
+    showToast(`已回退到默认配置：${error.message}`, true);
   });

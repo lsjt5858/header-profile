@@ -2,6 +2,7 @@ importScripts("rule-compiler.js");
 
 const STORAGE_KEY = "headerProfilesState";
 const STATUS_KEY = "headerProfilesStatus";
+const TAB_SCOPE_KEY = "headerProfilesTabScope";
 const APPLY_DEBOUNCE_MS = 120;
 const { DEFAULT_STATE, compile, normalizeState } = HeaderRuleCompiler;
 
@@ -22,14 +23,37 @@ async function ensureState() {
   return initial;
 }
 
-async function replaceRules(rules) {
-  const existing = await chrome.declarativeNetRequest.getDynamicRules();
+async function listRules(ruleset) {
+  return ruleset === "session"
+    ? chrome.declarativeNetRequest.getSessionRules()
+    : chrome.declarativeNetRequest.getDynamicRules();
+}
+
+async function updateRules(ruleset, options) {
+  return ruleset === "session"
+    ? chrome.declarativeNetRequest.updateSessionRules(options)
+    : chrome.declarativeNetRequest.updateDynamicRules(options);
+}
+
+/**
+ * tabIds is only valid on session-scoped rules, so a per-tab scope publishes
+ * the whole set as session rules. Dynamic and session rules must never both be
+ * live: an unscoped dynamic rule would silently apply on every tab.
+ */
+async function replaceRules(rules, ruleset = "dynamic") {
+  const existing = await listRules(ruleset);
   // Renumber on the way out so split rules always keep unique ids.
   const prepared = rules.map((rule, index) => ({ ...rule, id: 1000 + index }));
-  await chrome.declarativeNetRequest.updateDynamicRules({
+  await updateRules(ruleset, {
     removeRuleIds: existing.map((rule) => rule.id),
     addRules: prepared
   });
+
+  const other = ruleset === "session" ? "dynamic" : "session";
+  const otherRules = await listRules(other);
+  if (otherRules.length > 0) {
+    await updateRules(other, { removeRuleIds: otherRules.map((rule) => rule.id), addRules: [] });
+  }
 }
 
 /**
@@ -37,7 +61,7 @@ async function replaceRules(rules) {
  * enough) it bisects the list, keeps every rule that does work and reports the
  * ones that do not, instead of leaving the previous rule set in force.
  */
-async function applyResilient(rules) {
+async function applyResilient(rules, ruleset = "dynamic") {
   const accepted = [];
   const rejected = [];
   const MAX_ATTEMPTS = 64;
@@ -46,12 +70,12 @@ async function applyResilient(rules) {
   const attempt = async (batch) => {
     attempts += 1;
     if (attempts > MAX_ATTEMPTS) {
-      for (const rule of batch) rejected.push({ rule, error: "gave up after too many retries" });
+      for (const rule of batch) rejected.push({ rule, error: "重试次数过多，已放弃" });
       return;
     }
 
     try {
-      await replaceRules(accepted.concat(batch));
+      await replaceRules(accepted.concat(batch), ruleset);
       accepted.push(...batch);
     } catch (error) {
       if (batch.length <= 1) {
@@ -80,7 +104,7 @@ async function applyResilient(rules) {
   await attempt(rules);
 
   try {
-    await replaceRules(accepted);
+    await replaceRules(accepted, ruleset);
   } catch (error) {
     return { accepted: [], rejected, error: error?.message || String(error) };
   }
@@ -92,7 +116,7 @@ function describeRejected(entry) {
   const headers = entry.rule?.action?.requestHeaders || [];
   return {
     ruleId: entry.rule?.id ?? null,
-    urlFilter: entry.rule?.condition?.urlFilter || "<all urls>",
+    urlFilter: entry.rule?.condition?.urlFilter || "<所有 URL>",
     headers: headers.map((header) => `${header.header}: ${header.value}`),
     error: entry.error
   };
@@ -106,12 +130,12 @@ async function updateBadge(status) {
   const color = failed ? "#d32f2f" : active ? "#1ba24a" : "#686b74";
   const details = [
     failed
-      ? `Header Profiles: ${status.error || `${status.rejected.length} rule(s) rejected by Chrome`}`
+      ? `Header Profiles：${status.error || `${status.rejected.length} 条规则被 Chrome 拒绝`}`
       : active
-        ? `Header Profiles: ${status.appliedRuleCount} active rule(s)`
-        : "Header Profiles: paused"
+        ? `Header Profiles：已生效 ${status.appliedRuleCount} 条规则`
+        : "Header Profiles：已暂停"
   ];
-  if (status.warningCount > 0) details.push(`${status.warningCount} configuration issue(s)`);
+  if (status.warningCount > 0) details.push(`${status.warningCount} 个配置问题`);
 
   await chrome.action.setBadgeText({ text });
   await chrome.action.setBadgeBackgroundColor({ color });
@@ -129,6 +153,18 @@ async function writeStatus(status) {
   }
 }
 
+async function readTabScope() {
+  try {
+    const stored = await chrome.storage.session.get(TAB_SCOPE_KEY);
+    const tabId = stored?.[TAB_SCOPE_KEY]?.tabId;
+    if (Number.isFinite(tabId) && tabId > 0) return { status: "ok", tabId };
+    return { status: "none", tabId: null };
+  } catch (error) {
+    // Fail closed: applying unscoped rules would silently touch every tab.
+    return { status: "error", tabId: null, error: error?.message || String(error) };
+  }
+}
+
 async function runApply(reason) {
   const startedAt = Date.now();
   let state;
@@ -143,7 +179,7 @@ async function runApply(reason) {
       warningCount: 0,
       warnings: [],
       rejected: [],
-      error: `Unable to read configuration: ${error?.message || error}`
+      error: `无法读取配置：${error?.message || error}`
     };
     await writeStatus(status);
     await updateBadge(status);
@@ -154,14 +190,21 @@ async function runApply(reason) {
   let accepted = [];
   let rejected = [];
   let failure = null;
+  let ruleset = "dynamic";
 
   try {
-    const compiled = compile(state);
-    warnings = compiled.warnings;
-    const result = await applyResilient(compiled.rules);
-    accepted = result.accepted;
-    rejected = result.rejected;
-    failure = result.error;
+    const scope = await readTabScope();
+    if (scope.status === "error") {
+      failure = `无法读取标签页限制：${scope.error}`;
+    } else {
+      ruleset = scope.status === "ok" ? "session" : "dynamic";
+      const compiled = compile(state, { tabIds: scope.status === "ok" ? [scope.tabId] : [] });
+      warnings = compiled.warnings;
+      const result = await applyResilient(compiled.rules, ruleset);
+      accepted = result.accepted;
+      rejected = result.rejected;
+      failure = result.error;
+    }
   } catch (error) {
     failure = error?.message || String(error);
   }
@@ -169,6 +212,7 @@ async function runApply(reason) {
   const status = {
     at: startedAt,
     reason,
+    ruleset,
     ok: !failure && rejected.length === 0,
     appliedRuleCount: accepted.length,
     warningCount: warnings.filter((entry) => entry.level !== "info").length,
@@ -195,6 +239,21 @@ function scheduleApply(reason) {
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName === "local" && changes[STORAGE_KEY]) scheduleApply("storage");
+  if (areaName === "session" && changes[TAB_SCOPE_KEY]) scheduleApply("tab-scope");
+});
+
+// Drop the tab restriction when its tab goes away.
+chrome.tabs.onRemoved.addListener((tabId) => {
+  readTabScope()
+    .then(async (scope) => {
+      if (scope.status !== "ok" || scope.tabId !== tabId) return;
+      // Re-read so a scope written for another tab in the meantime survives.
+      const stored = await chrome.storage.session.get(TAB_SCOPE_KEY);
+      if (stored?.[TAB_SCOPE_KEY]?.tabId === tabId) {
+        await chrome.storage.session.remove(TAB_SCOPE_KEY);
+      }
+    })
+    .catch(() => {});
 });
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -231,8 +290,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   if (message?.type === "GET_APPLIED_RULES") {
-    chrome.declarativeNetRequest.getDynamicRules()
-      .then((rules) => sendResponse({ ok: true, rules }))
+    Promise.all([
+      chrome.declarativeNetRequest.getDynamicRules(),
+      chrome.declarativeNetRequest.getSessionRules()
+    ])
+      .then(([dynamicRules, sessionRules]) => sendResponse({ ok: true, rules: [...dynamicRules, ...sessionRules] }))
       .catch((error) => sendResponse({ ok: false, error: error?.message || String(error) }));
     return true;
   }

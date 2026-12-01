@@ -7,6 +7,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const storage = {};
 const session = {};
 let dynamicRules = [];
+let sessionRules = [];
 const appliedSnapshots = [];
 const badge = {};
 const messageHandlers = [];
@@ -15,6 +16,10 @@ const changeListeners = [];
 
 function emitChanges(changes) {
   for (const listener of changeListeners) listener(changes, "local");
+}
+
+function emitSessionChanges(changes) {
+  for (const listener of changeListeners) listener(changes, "session");
 }
 
 function readKey(store, key) {
@@ -64,13 +69,13 @@ global.chrome = {
       return dynamicRules;
     },
     async updateDynamicRules({ addRules }) {
-      // Simulate Chrome rejecting a rule that touches a header it cannot set.
-      const poison = addRules.find((rule) =>
-        (rule.action?.requestHeaders || []).some((header) => header.header === "x-poison")
-      );
-      if (poison) throw new Error("Rule with id 0 specifies a request header Chrome cannot modify");
-      dynamicRules = addRules.slice();
-      appliedSnapshots.push(addRules.length);
+      dynamicRules = validateAndCopy(addRules, "dynamic");
+    },
+    async getSessionRules() {
+      return sessionRules;
+    },
+    async updateSessionRules({ addRules }) {
+      sessionRules = validateAndCopy(addRules, "session");
     }
   },
   action: {
@@ -80,7 +85,8 @@ global.chrome = {
     async setTitle({ title }) { badge.title = title; }
   },
   tabs: {
-    async create() {}
+    async create() {},
+    onRemoved: { addListener() {} }
   }
 };
 
@@ -112,6 +118,21 @@ storage.headerProfilesState = normalizeState({
 // A rejected rule is the point of this test; the status assertions below are
 // stronger than the console warning the service worker emits.
 console.warn = () => {};
+
+function validateAndCopy(addRules, ruleset) {
+  const poison = addRules.find((rule) =>
+    (rule.action?.requestHeaders || []).some((header) => header.header === "x-poison")
+  );
+  if (poison) throw new Error("Rule with id 0 specifies a request header Chrome cannot modify");
+  if (ruleset === "dynamic") {
+    // Chrome rejects tabIds on dynamic rules; mirror that so the test cannot
+    // pass with the invalid shape again.
+    const scoped = addRules.find((rule) => Array.isArray(rule.condition?.tabIds));
+    if (scoped) throw new Error("Rule condition specifies tabIds, which is only supported for session-scoped rules");
+  }
+  appliedSnapshots.push(addRules.length);
+  return addRules.slice();
+}
 
 require("../background.js");
 
@@ -177,4 +198,25 @@ test("TOGGLE_GLOBAL pauses, persists and respects alwaysStayEnabled", async () =
 test("unknown messages are ignored instead of throwing", () => {
   const handler = messageHandlers[0];
   assert.equal(handler({ type: "NOPE" }, {}, () => {}), false);
+});
+
+test("tab scope is applied to every rule and cleared again", async () => {
+  session.headerProfilesTabScope = { tabId: 7 };
+  emitSessionChanges({ headerProfilesTabScope: { newValue: { tabId: 7 } } });
+  await sleep(400);
+
+  assert.equal(dynamicRules.length, 0, "dynamic rules must be cleared when a tab scope is active");
+  assert.ok(sessionRules.length > 0, "tab-scoped rules must be published as session rules");
+  for (const rule of sessionRules) {
+    assert.deepEqual(rule.condition.tabIds, [7]);
+  }
+
+  delete session.headerProfilesTabScope;
+  emitSessionChanges({ headerProfilesTabScope: { newValue: undefined } });
+  await sleep(400);
+
+  assert.equal(sessionRules.length, 0, "session rules must be cleared when the tab scope is removed");
+  for (const rule of dynamicRules) {
+    assert.equal(rule.condition.tabIds, undefined);
+  }
 });

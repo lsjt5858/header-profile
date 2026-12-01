@@ -13,7 +13,8 @@ const {
   matchesUrl,
   previewForUrl,
   parseImport,
-  migrate
+  migrate,
+  emptyScope
 } = globalThis.HeaderRuleCompiler;
 
 function stateClone() {
@@ -189,7 +190,7 @@ test("normalizeState repairs ids, caps arrays and keeps the revision", () => {
     ]
   });
 
-  assert.equal(state.version, 4);
+  assert.equal(state.version, 5);
   assert.equal(state.revision, 42);
   assert.equal(state.activeProfileId, "dup");
   assert.equal(state.settings.showComments, false);
@@ -205,7 +206,7 @@ test("normalizeState falls back to the default state for garbage", () => {
   for (const garbage of [null, undefined, {}, { profiles: [] }, { profiles: "nope" }]) {
     const state = normalizeState(garbage);
     assert.equal(state.profiles.length, DEFAULT_STATE.profiles.length);
-    assert.equal(state.version, 4);
+    assert.equal(state.version, 5);
   }
 });
 
@@ -333,9 +334,9 @@ test("parseImport accepts curl commands", () => {
 });
 
 test("parseImport rejects empty and unknown input", () => {
-  assert.throws(() => parseImport(""), /empty/i);
-  assert.throws(() => parseImport("{\"hello\":1}"), /No profiles/i);
-  assert.throws(() => parseImport("curl https://example.com"), /header/i);
+  assert.throws(() => parseImport(""), /空|empty/i);
+  assert.throws(() => parseImport("{\"hello\":1}"), /配置|profiles|JSON/i);
+  assert.throws(() => parseImport("curl https://example.com"), /curl|header|命令/i);
 });
 
 test("auto-activating profiles apply only inside their URL filters", () => {
@@ -419,22 +420,149 @@ test("migrate upgrades an old payload to the current state version", () => {
   };
 
   const migrated = migrate(structuredClone(old));
-  assert.equal(migrated.version, 4);
+  assert.equal(migrated.version, 5);
   assert.equal(migrated.profiles[0].autoActivate, false);
   assert.equal(migrated.profiles[0].headers[0].value, "1");
 
   const normalized = normalizeState(structuredClone(old));
-  assert.equal(normalized.version, 4);
+  assert.equal(normalized.version, 5);
   assert.equal(normalized.revision, 7);
   assert.equal(normalized.profiles[0].autoActivate, false);
 });
 
 test("alwaysOn wins over autoActivate when both are set", () => {
   const normalized = normalizeState({
-    version: 4,
+    version: 5,
     globallyEnabled: true,
     profiles: [{ id: "p", name: "both", alwaysOn: true, autoActivate: true, headers: [], filters: [] }]
   });
   assert.equal(normalized.profiles[0].alwaysOn, true);
   assert.equal(normalized.profiles[0].autoActivate, false);
+});
+
+test("scope exclusions, methods and resource types reach the DNR condition", () => {
+  const state = stateClone();
+  state.globallyEnabled = true;
+  activeProfile(state).filters = [{ id: "f", pattern: "||example.test", enabled: true }];
+  activeProfile(state).scope = {
+    excludedDomains: ["analytics.example.test", "cdn.other.test"],
+    methods: ["get", "post"],
+    resourceTypes: ["xmlhttprequest", "main_frame"]
+  };
+
+  const { rules } = compile(state);
+  const [rule] = rules;
+  assert.deepEqual(rule.condition.excludedRequestDomains, ["analytics.example.test", "cdn.other.test"]);
+  assert.deepEqual(rule.condition.requestMethods, ["get", "post"]);
+  assert.deepEqual(rule.condition.resourceTypes, ["xmlhttprequest", "main_frame"]);
+});
+
+test("an empty scope falls back to every resource type and no filters", () => {
+  const state = stateClone();
+  state.globallyEnabled = true;
+  activeProfile(state).filters = [];
+  activeProfile(state).scope = emptyScope();
+
+  const { rules } = compile(state);
+  const [rule] = rules;
+  assert.equal(rule.condition.excludedRequestDomains, undefined);
+  assert.equal(rule.condition.requestMethods, undefined);
+  assert.equal(rule.condition.urlFilter, undefined);
+  assert.ok(rule.condition.resourceTypes.length >= 10);
+});
+
+test("normalizeState drops invalid scope entries", () => {
+  const state = normalizeState({
+    version: 5,
+    globallyEnabled: true,
+    profiles: [{
+      id: "p",
+      name: "P",
+      headers: [],
+      filters: [],
+      scope: {
+        excludedDomains: ["good.test", "https://bad.test/path", "bad domain", "sub.good.test", "good.test"],
+        methods: ["GET", "post", "TRACE"],
+        resourceTypes: ["xmlhttprequest", "nope", "image"]
+      }
+    }]
+  });
+
+  assert.deepEqual(state.profiles[0].scope.excludedDomains, ["good.test", "sub.good.test"]);
+  assert.deepEqual(state.profiles[0].scope.methods, ["get", "post"]);
+  assert.deepEqual(state.profiles[0].scope.resourceTypes, ["xmlhttprequest", "image"]);
+});
+
+test("tab scope narrows every rule to the given tab ids", () => {
+  const state = stateClone();
+  state.globallyEnabled = true;
+  state.profiles[0].alwaysOn = true;
+  state.profiles[0].headers = [{ id: "a", name: "x-a", value: "1", enabled: true }];
+  activeProfile(state).headers = [{ id: "b", name: "x-b", value: "2", enabled: true }];
+
+  const { rules } = compile(state, { tabIds: [42, 7] });
+  assert.equal(rules.length, 2);
+  for (const rule of rules) {
+    assert.deepEqual(rule.condition.tabIds, [42, 7]);
+  }
+
+  const unscoped = compile(state);
+  assert.equal(unscoped.rules[0].condition.tabIds, undefined);
+});
+
+test("previewForUrl honours tab scope", () => {
+  const state = stateClone();
+  state.globallyEnabled = true;
+  activeProfile(state).filters = [];
+
+  const scoped = previewForUrl(state, "https://bytehouse.test/", { tabIds: [9] });
+  assert.deepEqual(scoped.rules[0].condition.tabIds, [9]);
+});
+
+test("scope dedupes before applying the domain cap", () => {
+  const repeated = Array.from({ length: 50 }, () => "same.test");
+  const extra = Array.from({ length: 10 }, (_, index) => `host${index}.test`);
+  const state = normalizeState({
+    version: 5,
+    globallyEnabled: true,
+    profiles: [{
+      id: "p",
+      name: "P",
+      headers: [],
+      filters: [],
+      scope: { excludedDomains: [...repeated, ...extra], methods: [], resourceTypes: [] }
+    }]
+  });
+
+  const domains = state.profiles[0].scope.excludedDomains;
+  assert.equal(domains.length, 11, "duplicates must not consume the 50-domain quota");
+  assert.ok(domains.includes("host9.test"));
+});
+
+test("the URL preview respects excluded domains", () => {
+  const state = stateClone();
+  state.globallyEnabled = true;
+  activeProfile(state).filters = [{ id: "f", pattern: "||excluded.test", enabled: true }];
+  activeProfile(state).headers = [{ id: "h", name: "x-env", value: "1", enabled: true }];
+  activeProfile(state).scope = {
+    excludedDomains: ["excluded.test"],
+    methods: [],
+    resourceTypes: []
+  };
+
+  const blocked = previewForUrl(state, "https://excluded.test/page");
+  assert.equal(blocked.rules.length, 0);
+  assert.equal(blocked.headers.length, 0);
+
+  const subdomain = previewForUrl(state, "https://api.excluded.test/page");
+  assert.equal(subdomain.headers.length, 0);
+
+  const other = previewForUrl(state, "https://other.test/page");
+  assert.equal(other.headers.length, 0, "urlFilter still gates other hosts");
+
+  const matching = stateClone();
+  matching.globallyEnabled = true;
+  activeProfile(matching).filters = [{ id: "f", pattern: "||excluded.test", enabled: true }];
+  activeProfile(matching).headers = [{ id: "h", name: "x-env", value: "1", enabled: true }];
+  assert.equal(previewForUrl(matching, "https://excluded.test/page").headers.length, 1);
 });

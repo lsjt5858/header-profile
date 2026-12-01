@@ -2,6 +2,8 @@
 
 A Manifest V3 Chrome extension for switchable request-header profiles. Everything is local: no remote code, no analytics, no page content is read.
 
+> UI language: 中文（zh-CN）. This document stays in English so field names match the code and Chrome's API.
+
 ## Install (unpacked)
 
 1. Open `chrome://extensions`.
@@ -25,6 +27,7 @@ The demo profile (`x-tt-env`) is pre-scoped to `||bytehouse` instead of `<all_ur
 - Check/uncheck a row to include or exclude it.
 - **Filter** limits the active profile to Chrome URL filters such as `||example.com`; filters are OR-ed.
 - Numbered circles on the left switch profiles. Right-click a profile for always-on/clone/delete/move.
+- The profile menu opens in its own space on the left. The popup widens from 600px to 800px while it is open, keeping the editor visible at its original width.
 - A header row's kebab menu offers expand, duplicate, clear, comment, move, append, **remove**, and **“Keep only this value”**.
 - **Remove instead of override** deletes a header Chrome (or the site) would send; the value field is ignored for those rows.
 - **Test my headers** asks for a URL and shows exactly which headers would be sent (with the matching rules), plus every configuration issue.
@@ -43,6 +46,20 @@ Right-click a profile → **Auto-activate on URL filters**. That profile then on
 - Profile **qa**: `x-tt-env: qa_bytehouse`, URL filter `||qa.bytehouse`, auto-activate on.
 
 Priority order is: active profile → auto-activated profiles (list order) → always-on profiles. An auto profile **without any URL filter is ignored and flagged** instead of silently applying everywhere, and “Always stay on” / “Auto-activate” are mutually exclusive.
+
+### Request scope
+
+**Scope** (next to Filter) narrows a profile beyond URL filters:
+
+- **Excluded domains** — requests to those hosts (and their sub-domains) are never touched.
+- **Request methods** — only the ticked methods are modified; empty means every method.
+- **Resource types** — only the ticked types are modified; empty means every type.
+
+These map directly to Chrome's `excludedRequestDomains`, `requestMethods` and `resourceTypes` condition fields, so they apply per request, not per page.
+
+### This tab only
+
+The **This tab only** toggle (available in the toolbar popup) restricts every rule to the tab the popup was opened from. Because Chrome only allows `condition.tabIds` on **session-scoped** rules, the whole set moves to `updateSessionRules` while the restriction is active and back to dynamic rules when it is cleared; the two rule sets are never live at the same time. The restriction lives in `chrome.storage.session` and is dropped automatically when that tab closes.
 
 ### Bad rows never take everything down
 

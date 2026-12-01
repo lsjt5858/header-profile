@@ -19,6 +19,7 @@ const runtimeFiles = [
   "styles.css",
   "popup.html",
   "popup.css",
+  "popup.js",
   "icons"
 ];
 

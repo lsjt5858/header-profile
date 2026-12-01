@@ -2,6 +2,7 @@
   color-scheme: dark;
   --sidebar-width: 72px;
   --topbar-height: 92px;
+  --drawer-width: min(420px, 30vw);
   --bg: #000;
   --sidebar: #222328;
   --sidebar-border: #494a4d;
@@ -33,7 +34,7 @@
   position: fixed;
   z-index: 18;
   inset: 0;
-  background: rgb(205 205 205 / 72%);
+  background: transparent;
   opacity: 0;
   pointer-events: none;
   transition: opacity .18s ease;
@@ -51,17 +52,31 @@
   bottom: 0;
   left: 0;
   display: flex;
-  width: min(420px, 72vw);
+  width: var(--drawer-width);
   flex-direction: column;
   border-right: 1px solid #55565a;
   background: #202126;
-  box-shadow: 12px 0 34px rgb(0 0 0 / 40%);
-  transform: translateX(-102%);
-  transition: transform .18s ease;
+  overflow-y: auto;
+  visibility: hidden;
+  clip-path: inset(0 0 0 100%);
+  transition: clip-path .18s ease, visibility .18s;
 }
 
 .profile-drawer.open {
-  transform: translateX(0);
+  visibility: visible;
+  clip-path: inset(0);
+}
+
+.drawer-open .app-shell {
+  width: calc(100% - var(--drawer-width));
+  margin-left: var(--drawer-width);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .profile-drawer,
+  .drawer-backdrop {
+    transition: none;
+  }
 }
 
 .drawer-title {
@@ -102,6 +117,8 @@
 }
 
 .drawer-search input {
+  width: 100%;
+  min-width: 0;
   height: 64px;
   padding: 0;
   border: 0;
@@ -338,7 +355,7 @@
   text-align: center;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 800px) {
   .more-menu {
     top: 47px;
     right: -6px;
@@ -352,8 +369,8 @@
     font-size: 15px;
   }
 
-  .profile-drawer {
-    width: 255px;
+  :root {
+    --drawer-width: 200px;
   }
 
   .drawer-title {
@@ -365,6 +382,11 @@
 
   .drawer-title button {
     font-size: 27px;
+  }
+
+  .drawer-title strong {
+    font-size: 14px;
+    white-space: nowrap;
   }
 
   .drawer-logo {
@@ -656,6 +678,7 @@ button {
 
 .heading-number {
   display: grid;
+  flex-shrink: 0;
   place-items: center;
   width: 54px;
   height: 54px;
@@ -1265,8 +1288,8 @@ button {
   }
 }
 
-/* Chrome action popup: matches the compact 600 × 500 reference window. */
-@media (max-width: 760px) {
+/* The popup keeps its 600px editor and adds a 200px menu on the left. */
+@media (max-width: 800px) {
   :root {
     --sidebar-width: 36px;
     --topbar-height: 48px;
@@ -1274,7 +1297,7 @@ button {
 
   html,
   body {
-    width: 600px;
+    width: 100%;
     min-width: 600px;
     height: 500px;
     min-height: 500px;
@@ -1563,7 +1586,7 @@ button {
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 800px) {
   .more-menu {
     top: 47px;
     right: -6px;
@@ -1679,7 +1702,7 @@ button {
   font-size: 13px;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 800px) {
   .notice-bar {
     gap: 7px;
     margin: 8px 8px 0;
@@ -1800,4 +1823,125 @@ button {
 
 .drawer-profile-label .drawer-profile-name {
   min-width: 0;
+}
+
+/* Scope controls: secondary row under the primary scope buttons. */
+.scope-extras {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.ghost-button {
+  height: 38px;
+  padding: 0 14px;
+  border: 1px solid #3f3f3f;
+  border-radius: 7px;
+  background: transparent;
+  color: #cfd2d8;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.ghost-button:hover {
+  border-color: #5a5a5f;
+}
+
+.ghost-button[aria-pressed="true"] {
+  border-color: #278adb;
+  background: #0e2237;
+  color: #8cc6ff;
+}
+
+/* Request-scope dialog. */
+.scope-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 16px;
+  color: #aaa;
+  font-size: 13px;
+}
+
+.scope-field textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #514a4a;
+  border-radius: 7px;
+  outline: 0;
+  background: #080707;
+  color: #fff;
+  font: 13px ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  resize: vertical;
+}
+
+.scope-field textarea:focus {
+  border-color: #278adb;
+}
+
+.scope-hint {
+  margin: 6px 0 0;
+  color: #8a868d;
+  font-size: 12px;
+}
+
+.scope-group {
+  margin-top: 18px;
+}
+
+.scope-group strong {
+  display: block;
+  margin-bottom: 4px;
+  color: #d8d5da;
+  font-size: 13px;
+}
+
+.chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid #3f3f3f;
+  border-radius: 999px;
+  color: #cfd2d8;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.chip input {
+  margin: 0;
+  accent-color: #278adb;
+}
+
+.chip:has(input:checked),
+.chip.checked {
+  border-color: #278adb;
+  background: #0e2237;
+  color: #8cc6ff;
+}
+
+@media (max-width: 800px) {
+  .scope-extras {
+    gap: 6px;
+    margin-top: 8px;
+  }
+
+  .ghost-button {
+    height: 30px;
+    padding: 0 9px;
+    font-size: 12px;
+  }
+
+  .chip {
+    padding: 3px 8px;
+    font-size: 11px;
+  }
 }

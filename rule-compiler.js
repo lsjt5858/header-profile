@@ -5,7 +5,7 @@
   // declarativeNetRequest compilation. Loaded by the service worker
   // (importScripts), by dashboard.html and by the unit tests.
 
-  const STATE_VERSION = 4;
+  const STATE_VERSION = 5;
 
   const RESOURCE_TYPES = [
     "main_frame",
@@ -21,6 +21,15 @@
     "media",
     "websocket",
     "other"
+  ];
+
+  const REQUEST_METHODS = ["get", "post", "put", "patch", "delete", "head", "options", "connect"];
+
+  // A curated subset offered by the scope dialog; the compiler accepts any
+  // resource type Chrome knows about.
+  const SCOPE_RESOURCE_TYPES = [
+    "main_frame", "sub_frame", "xmlhttprequest", "script", "stylesheet",
+    "image", "font", "media", "websocket", "other"
   ];
 
   const APPENDABLE_REQUEST_HEADERS = new Set([
@@ -51,7 +60,8 @@
     valueLength: 8192,
     commentLength: 500,
     profileNameLength: 48,
-    filterLength: 2000
+    filterLength: 2000,
+    excludedDomains: 50
   };
 
   const PROFILE_COLORS = ["#c86400", "#4b4e60", "#62dc00", "#086fd3", "#a340bb", "#008f82", "#d13c3c"];
@@ -76,6 +86,7 @@
         color: "#c86400",
         alwaysOn: false,
         autoActivate: false,
+        scope: emptyScope(),
         headers: [],
         filters: []
       },
@@ -85,6 +96,7 @@
         color: "#4b4e60",
         alwaysOn: false,
         autoActivate: false,
+        scope: emptyScope(),
         headers: [
           {
             id: "header-1",
@@ -115,6 +127,7 @@
         color: "#62dc00",
         alwaysOn: false,
         autoActivate: false,
+        scope: emptyScope(),
         headers: [],
         filters: []
       }
@@ -148,6 +161,39 @@
       alwaysOn: false,
       headers: [],
       filters: []
+    };
+  }
+
+  function emptyScope() {
+    return { excludedDomains: [], methods: [], resourceTypes: [] };
+  }
+
+  function isValidDomain(domain) {
+    const value = String(domain ?? "").trim().toLowerCase();
+    if (!value || value.length > 253) return false;
+    if (value.includes("..")) return false;
+    return /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/.test(value);
+  }
+
+  function normalizeScope(value) {
+    const domains = (Array.isArray(value?.excludedDomains) ? value.excludedDomains : [])
+      .map((domain) => String(domain ?? "").trim().toLowerCase())
+      .filter((domain) => isValidDomain(domain));
+
+    const methods = (Array.isArray(value?.methods) ? value.methods : [])
+      .map((method) => String(method ?? "").toLowerCase())
+      .filter((method) => REQUEST_METHODS.includes(method));
+
+    const resourceTypes = (Array.isArray(value?.resourceTypes) ? value.resourceTypes : [])
+      .map((type) => String(type ?? ""))
+      .filter((type) => RESOURCE_TYPES.includes(type));
+
+    return {
+      // De-duplicate before applying the cap, otherwise repeated lines eat the
+      // quota and valid domains silently disappear.
+      excludedDomains: [...new Set(domains)].slice(0, LIMITS.excludedDomains),
+      methods: [...new Set(methods)],
+      resourceTypes: [...new Set(resourceTypes)]
     };
   }
 
@@ -191,6 +237,13 @@
       ...state,
       profiles: (Array.isArray(state?.profiles) ? state.profiles : []).map((profile) => ({
         autoActivate: false,
+        ...profile
+      }))
+    }),
+    4: (state) => ({
+      ...state,
+      profiles: (Array.isArray(state?.profiles) ? state.profiles : []).map((profile) => ({
+        scope: emptyScope(),
         ...profile
       }))
     })
@@ -241,6 +294,7 @@
         color: String(profile?.color || PROFILE_COLORS[index % PROFILE_COLORS.length]),
         alwaysOn: profile?.alwaysOn === true,
         autoActivate: profile?.autoActivate === true && profile?.alwaysOn !== true,
+        scope: normalizeScope(profile?.scope),
         headers,
         filters
       };
@@ -277,27 +331,27 @@
     const value = String(header?.value ?? "");
 
     if (!name) {
-      issues.push(issue("empty-name", "info", "This row has no header name yet."));
+      issues.push(issue("empty-name", "info", "这一行还没有请求头名称。"));
       return { ok: false, issues, name, value };
     }
 
     if (name.length > LIMITS.nameLength || !HEADER_NAME_PATTERN.test(name)) {
-      issues.push(issue("invalid-name", "error", `"${name}" is not a valid HTTP header name.`));
+      issues.push(issue("invalid-name", "error", `"${name}" 不是合法的 HTTP 请求头名称。`));
     }
     if (PROTECTED_REQUEST_HEADERS.has(name.toLowerCase())) {
-      issues.push(issue("protected-header", "error", `Chrome refuses to modify "${name}"; this row is skipped.`));
+      issues.push(issue("protected-header", "error", `Chrome 不允许修改 "${name}"，此行已跳过。`));
     }
     const removing = header?.operation === "remove";
     if (!removing && RISKY_REQUEST_HEADERS.has(name.toLowerCase())) {
-      issues.push(issue("risky-header", "warning", `Overriding "${name}" usually breaks the request; double-check this row.`));
+      issues.push(issue("risky-header", "warning", `覆盖 "${name}" 通常会导致请求异常，请再确认这一行。`));
     }
     if (removing) {
       return { ok: issues.length === 0, issues, name, value };
     }
     if (/[\u0000-\u0008\u000a-\u001f\u007f]/.test(value)) {
-      issues.push(issue("invalid-value", "error", "The value contains control characters (newlines, tabs escapes) that Chrome rejects."));
+      issues.push(issue("invalid-value", "error", "值里包含 Chrome 会拒绝的控制字符（例如换行）。"));
     } else if (value.length > LIMITS.valueLength) {
-      issues.push(issue("long-value", "warning", `The value is longer than ${LIMITS.valueLength} characters and may be truncated.`));
+      issues.push(issue("long-value", "warning", `值超过 ${LIMITS.valueLength} 个字符，可能被截断。`));
     }
 
     return { ok: !issues.some((entry) => entry.level === "error"), issues, name, value };
@@ -309,23 +363,23 @@
     const issues = [];
 
     if (!value) {
-      issues.push(issue("empty-filter", "info", "This URL filter is empty and will be ignored."));
+      issues.push(issue("empty-filter", "info", "URL 过滤为空，已忽略。"));
       return { ok: false, issues, pattern: value };
     }
     if (/\s/.test(value)) {
-      issues.push(issue("invalid-filter", "error", `"${value}" contains whitespace, which Chrome does not allow in a URL filter.`));
+      issues.push(issue("invalid-filter", "error", `"${value}" 含空格，Chrome 的 URL 过滤不允许。`));
     }
     if (/[^\x20-\x7e]/.test(value)) {
-      issues.push(issue("invalid-filter", "error", `"${value}" contains non-ASCII characters, which Chrome does not allow in a URL filter.`));
+      issues.push(issue("invalid-filter", "error", `"${value}" 含非 ASCII 字符，Chrome 的 URL 过滤不允许。`));
     }
     if (value.includes("\\")) {
-      issues.push(issue("invalid-filter", "error", "Backslash escapes are not supported in URL filters."));
+      issues.push(issue("invalid-filter", "error", "URL 过滤不支持反斜杠转义。"));
     }
     if (value.length > LIMITS.filterLength) {
-      issues.push(issue("invalid-filter", "error", `The URL filter is longer than ${LIMITS.filterLength} characters.`));
+      issues.push(issue("invalid-filter", "error", `URL 过滤长度超过 ${LIMITS.filterLength} 个字符。`));
     }
     if (value === "*" || value === "||*") {
-      issues.push(issue("match-all", "warning", "This filter matches every URL; consider narrowing it."));
+      issues.push(issue("match-all", "warning", "该过滤会匹配所有 URL，建议缩小范围。"));
     }
 
     return { ok: !issues.some((entry) => entry.level === "error"), issues, pattern: value };
@@ -355,12 +409,12 @@
       const previous = byName.get(key);
       if (previous) {
         const winner = header.operation === "remove"
-          ? `removes "${check.name}"`
-          : `sets "${check.name}" to "${check.value}"`;
+          ? `删除了 "${check.name}"`
+          : `把 "${check.name}" 设为 "${check.value}"`;
         warnings.push(issue(
           "shadowed",
           "warning",
-          `A later row ${winner}, so "${previous.header.value}" never reaches the request.`,
+          `后面的同名行${winner}，因此 "${previous.header.value}" 不会生效。`,
           { profileId: profile.id, headerId: previous.source.id, winnerHeaderId: header.id }
         ));
       }
@@ -370,7 +424,7 @@
         warnings.push(issue(
           "append-unsupported",
           "warning",
-          `Chrome only supports append for a limited set of headers, so "${check.name}" is applied as an override.`,
+          `Chrome 只对少量请求头支持追加，因此 "${check.name}" 会按覆盖处理。`,
           { profileId: profile.id, headerId: header.id }
         ));
       }
@@ -410,7 +464,7 @@
       if (!check.ok) continue;
 
       if (seen.has(check.pattern)) {
-        warnings.push(issue("duplicate-filter", "warning", `Duplicate URL filter "${check.pattern}" ignored.`, {
+        warnings.push(issue("duplicate-filter", "warning", `重复的 URL 过滤 "${check.pattern}" 已忽略。`, {
           profileId: profile.id,
           filterId: filter.id
         }));
@@ -429,9 +483,24 @@
    * user input: invalid rows and filters are skipped and reported instead of
    * poisoning the whole rule set.
    */
-  function compile(state) {
+  function buildCondition(pattern, scope, tabIds) {
+    const resolvedScope = scope || emptyScope();
+    const condition = {
+      resourceTypes: resolvedScope.resourceTypes.length ? [...resolvedScope.resourceTypes] : RESOURCE_TYPES
+    };
+    if (pattern) condition.urlFilter = pattern;
+    if (resolvedScope.excludedDomains.length) condition.excludedRequestDomains = [...resolvedScope.excludedDomains];
+    if (resolvedScope.methods.length) condition.requestMethods = [...resolvedScope.methods];
+    if (tabIds.length) condition.tabIds = [...tabIds];
+    return condition;
+  }
+
+  function compile(state, options = {}) {
     const warnings = [];
     const rules = [];
+    const tabIds = Array.isArray(options?.tabIds)
+      ? options.tabIds.map(Number).filter((id) => Number.isFinite(id) && id > 0)
+      : [];
 
     if (!state || !Array.isArray(state.profiles) || state.profiles.length === 0) {
       return { rules, warnings };
@@ -455,7 +524,7 @@
         warnings.push(issue(
           "global-scope",
           "info",
-          `"${entry.profile.name}" is always on without URL filters, so it applies to every request.`,
+          `"${entry.profile.name}" 始终生效且没有 URL 过滤，会作用于所有请求。`,
           { profileId: entry.profile.id }
         ));
       }
@@ -469,7 +538,7 @@
           warnings.push(issue(
             "auto-without-filters",
             "warning",
-            `"${entry.profile.name}" auto-activates but has no valid URL filter, so it is ignored.`,
+            `"${entry.profile.name}" 开启了自动生效但没有有效的 URL 过滤，已忽略。`,
             { profileId: entry.profile.id }
           ));
         }
@@ -488,23 +557,19 @@
     let ruleId = 1000;
 
     ordered.forEach((entry, profileIndex) => {
-      // Validation above still runs while paused so the UI can explain what
-      // would happen, but no rules are emitted.
       if (!enabled || entry.requestHeaders.length === 0) return;
 
       const conditions = entry.patterns.length ? entry.patterns : [null];
       for (const pattern of conditions) {
         if (rules.length >= LIMITS.rules) {
-          warnings.push(issue("rule-limit", "error", `The rule limit (${LIMITS.rules}) was reached; some filter combinations are not applied.`));
+          warnings.push(issue("rule-limit", "error", `规则数量达到上限（${LIMITS.rules}），部分过滤组合未下发。`));
           break;
         }
         rules.push({
           id: ruleId++,
           priority: 100 + profileIndex,
           action: { type: "modifyHeaders", requestHeaders: entry.requestHeaders },
-          condition: pattern
-            ? { urlFilter: pattern, resourceTypes: RESOURCE_TYPES }
-            : { resourceTypes: RESOURCE_TYPES }
+          condition: buildCondition(pattern, entry.profile.scope, tabIds)
         });
       }
     });
@@ -570,9 +635,28 @@
    * Answers "if I open this URL, which headers are sent?". Higher priority
    * rules win per header name, matching Chrome's precedence.
    */
-  function previewForUrl(state, url) {
-    const { rules, warnings } = compile(state);
-    const matched = rules.filter((rule) => !rule.condition.urlFilter || matchesUrl(url, rule.condition.urlFilter));
+  function hostFromUrl(url) {
+    try {
+      return new URL(String(url)).hostname.toLowerCase();
+    } catch (error) {
+      const match = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]+)/i.exec(String(url));
+      return match ? match[1].toLowerCase() : "";
+    }
+  }
+
+  function isExcludedHost(host, excludedDomains) {
+    if (!host || !excludedDomains?.length) return false;
+    return excludedDomains.some((domain) => host === domain || host.endsWith(`.${domain}`));
+  }
+
+  function previewForUrl(state, url, options = {}) {
+    const { rules, warnings } = compile(state, options);
+    const host = hostFromUrl(url);
+    const matched = rules.filter((rule) => {
+      if (rule.condition.urlFilter && !matchesUrl(url, rule.condition.urlFilter)) return false;
+      if (isExcludedHost(host, rule.condition.excludedRequestDomains)) return false;
+      return true;
+    });
     matched.sort((left, right) => right.priority - left.priority || left.id - right.id);
 
     const headers = [];
@@ -588,8 +672,10 @@
 
     return {
       url: String(url || ""),
+      host,
       globallyEnabled: state?.globallyEnabled === true,
       totalRules: rules.length,
+      hasMethodScope: rules.some((rule) => (rule.condition.requestMethods || []).length > 0),
       rules: matched,
       headers,
       warnings
@@ -624,7 +710,7 @@
       headers.push({ name, value: raw.slice(separator + 1).trim(), enabled: true, operation: "set" });
     }
 
-    if (headers.length === 0) throw new Error("No -H / --header entries found in this curl command");
+    if (headers.length === 0) throw new Error("这条 curl 命令里没有 -H/--header");
 
     return {
       version: STATE_VERSION,
@@ -634,7 +720,7 @@
       settings: {},
       profiles: [{
         id: "imported-curl",
-        name: "Imported from curl",
+        name: "从 curl 导入",
         color: PROFILE_COLORS[0],
         alwaysOn: false,
         headers,
@@ -650,7 +736,7 @@
    */
   function parseImport(raw) {
     const text = String(raw ?? "").trim();
-    if (!text) throw new Error("The file is empty");
+    if (!text) throw new Error("文件是空的");
     if (/^curl(\s|$)/i.test(text)) {
       const state = normalizeState(parseCurl(text));
       state.globallyEnabled = false;
@@ -661,11 +747,11 @@
     try {
       json = JSON.parse(text);
     } catch (error) {
-      throw new Error("Not valid JSON and not a curl command");
+      throw new Error("既不是合法 JSON，也不是 curl 命令");
     }
 
     const profiles = Array.isArray(json) ? json : Array.isArray(json?.profiles) ? json.profiles : null;
-    if (!profiles || profiles.length === 0) throw new Error("No profiles found in this file");
+    if (!profiles || profiles.length === 0) throw new Error("文件里没有找到任何配置");
 
     const looksLikeOurs = Boolean(json?.settings)
       || typeof json?.activeProfileId === "string"
@@ -697,7 +783,7 @@
 
         return {
           id: uid("profile"),
-          name: String(profile?.title || profile?.name || `Imported ${index + 1}`),
+          name: String(profile?.title || profile?.name || `导入 ${index + 1}`),
           color: PROFILE_COLORS[index % PROFILE_COLORS.length],
           alwaysOn: false,
           headers: (profile?.headers || []).map(headerFromModHeader),
@@ -722,6 +808,11 @@
     RISKY_REQUEST_HEADERS,
     LIMITS,
     PROFILE_COLORS,
+    REQUEST_METHODS,
+    SCOPE_RESOURCE_TYPES,
+    emptyScope,
+    isValidDomain,
+    normalizeScope,
     uid,
     canAppendHeader,
     normalizeState,

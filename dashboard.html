@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,27 +10,27 @@
   </head>
   <body>
     <div class="app-shell">
-      <aside class="sidebar" aria-label="Profiles and tools">
-        <button id="mainMenuButton" class="sidebar-button hamburger" type="button" aria-label="Main menu" title="Main menu">
+      <aside class="sidebar" aria-label="配置与工具">
+        <button id="mainMenuButton" class="sidebar-button hamburger" type="button" aria-label="主菜单" title="主菜单">
           <span></span><span></span><span></span>
         </button>
-        <button class="sidebar-button search-icon" type="button" aria-label="Search" title="Search profiles">
+        <button class="sidebar-button search-icon" type="button" aria-label="搜索" title="搜索配置">
           <svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="20" cy="20" r="12"></circle><path d="m29 29 11 11"></path></svg>
         </button>
-        <nav id="profileRail" class="profile-rail" aria-label="Profiles"></nav>
+        <nav id="profileRail" class="profile-rail" aria-label="配置"></nav>
         <div class="sidebar-tools">
-          <button class="sidebar-button rail-file" type="button" aria-label="Import configuration" title="Import configuration">
+          <button class="sidebar-button rail-file" type="button" aria-label="导入配置" title="导入配置">
             <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M14 6h15l8 8v28H14z"></path><path d="M29 6v9h8"></path><path d="M20 28h12M26 22v12"></path></svg>
           </button>
-          <button class="sidebar-button rail-sort" type="button" aria-label="Sort profiles" title="Profiles are shown in creation order">
+          <button class="sidebar-button rail-sort" type="button" aria-label="排序配置" title="按创建顺序显示">
             <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M12 13h16M12 24h24M12 35h31"></path><path d="m35 9 6 6 6-6"></path></svg>
           </button>
           <span class="sidebar-spacer"></span>
-          <button class="sidebar-button visibility-icon" type="button" aria-label="Disable all rules" title="Disable all rules">
+          <button class="sidebar-button visibility-icon" type="button" aria-label="停用所有规则" title="停用所有规则">
             <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M5 24s7-12 19-12 19 12 19 12-7 12-19 12S5 24 5 24Z"></path><circle cx="24" cy="24" r="6"></circle><path d="M7 7l34 34"></path></svg>
           </button>
           <div class="sidebar-brand" aria-label="Header Profiles">H</div>
-          <button class="sidebar-button help-icon" type="button" aria-label="Help" title="Help">
+          <button class="sidebar-button help-icon" type="button" aria-label="帮助" title="帮助">
             <svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="18"></circle><path d="M18 18c1-7 13-8 13 0 0 6-7 5-7 11"></path><path d="M24 35h.1"></path></svg>
           </button>
         </div>
@@ -39,44 +39,44 @@
       <header class="topbar">
         <div class="profile-heading">
           <div id="activeProfileNumber" class="heading-number">2</div>
-          <input id="profileName" class="profile-name" aria-label="Profile name" value="Profile 2" maxlength="48">
+          <input id="profileName" class="profile-name" aria-label="配置名称" value="Profile 2" maxlength="48">
         </div>
 
-        <div class="top-actions" aria-label="Profile actions">
-          <button id="undoButton" class="top-button" type="button" aria-label="Undo" title="Undo" disabled>
+        <div class="top-actions" aria-label="配置操作">
+          <button id="undoButton" class="top-button" type="button" aria-label="撤销" title="撤销" disabled>
             <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M18 14 7 24l11 10V27h11c7 0 11 3 14 9-1-13-7-18-18-18h-7z"></path></svg>
           </button>
-          <button id="addProfileButton" class="top-button add-profile" type="button" aria-label="Add profile" title="Add profile">
+          <button id="addProfileButton" class="top-button add-profile" type="button" aria-label="添加配置" title="添加配置">
             <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 8v32M8 24h32"></path></svg>
           </button>
-          <button id="globalToggleButton" class="top-button" type="button" aria-label="Pause all modifications" title="Pause all modifications">
+          <button id="globalToggleButton" class="top-button" type="button" aria-label="暂停全部修改" title="暂停全部修改">
             <svg class="pause-shape" viewBox="0 0 48 48" aria-hidden="true"><path d="M14 9h7v30h-7zM28 9h7v30h-7z"></path></svg>
             <svg class="play-shape" viewBox="0 0 48 48" aria-hidden="true"><path d="m16 9 25 15-25 15z"></path></svg>
           </button>
-          <button id="redoButton" class="top-button" type="button" aria-label="Redo" title="Redo" disabled>
+          <button id="redoButton" class="top-button" type="button" aria-label="重做" title="重做" disabled>
             <svg viewBox="0 0 48 48" aria-hidden="true"><path d="m30 14 11 10-11 10v-7H19c-7 0-11 3-14 9 1-13 7-18 18-18h7z"></path></svg>
           </button>
-          <button id="fullscreenButton" class="top-button compact" type="button" aria-label="Toggle fullscreen" title="Toggle fullscreen">
+          <button id="fullscreenButton" class="top-button compact" type="button" aria-label="切换全屏" title="切换全屏">
             <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M9 19V9h10M29 9h10v10M39 29v10H29M19 39H9V29"></path></svg>
           </button>
           <div class="menu-wrap">
-            <button id="menuButton" class="top-button compact kebab" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="More options" title="More options">
+            <button id="menuButton" class="top-button compact kebab" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="更多选项" title="更多选项">
               <span></span><span></span><span></span>
             </button>
             <div id="moreMenu" class="more-menu" role="menu" hidden>
-              <button type="button" role="menuitem" data-menu-action="show-comments">☑ Show comments</button>
-              <button type="button" role="menuitem" data-menu-action="test">⚗ Test my headers</button>
-              <button type="button" role="menuitem" data-menu-action="reload">⟳ Reload page</button>
-              <button type="button" role="menuitem" data-menu-action="shortcuts">⌨ Keyboard shortcuts</button>
+              <button type="button" role="menuitem" data-menu-action="show-comments">☑ 显示备注</button>
+              <button type="button" role="menuitem" data-menu-action="test">⚗ 测试我的请求头</button>
+              <button type="button" role="menuitem" data-menu-action="reload">⟳ 刷新页面</button>
+              <button type="button" role="menuitem" data-menu-action="shortcuts">⌨ 键盘快捷键</button>
               <hr>
-              <button type="button" role="menuitemcheckbox" data-menu-action="always-enabled">□ Always stay enabled</button>
-              <button type="button" role="menuitem" data-menu-action="delete">× Delete profile</button>
-              <button type="button" role="menuitem" data-menu-action="duplicate">▣ Clone profile</button>
-              <button type="button" role="menuitem" data-menu-action="import">⇩ Import profile</button>
-              <button type="button" role="menuitem" data-menu-action="restore">↺ Restore last backup</button>
+              <button type="button" role="menuitemcheckbox" data-menu-action="always-enabled">□ 始终保持启用</button>
+              <button type="button" role="menuitem" data-menu-action="delete">× 删除配置</button>
+              <button type="button" role="menuitem" data-menu-action="duplicate">▣ 克隆配置</button>
+              <button type="button" role="menuitem" data-menu-action="import">⇩ 导入配置</button>
+              <button type="button" role="menuitem" data-menu-action="restore">↺ 恢复上次备份</button>
               <hr>
-              <button type="button" role="menuitem" data-menu-action="export">Export configuration</button>
-              <button type="button" role="menuitem" data-menu-action="reset">Reset everything</button>
+              <button type="button" role="menuitem" data-menu-action="export">导出配置</button>
+              <button type="button" role="menuitem" data-menu-action="reset">全部重置</button>
             </div>
           </div>
         </div>
@@ -86,104 +86,108 @@
         <div id="noticeBar" class="notice-bar" hidden>
           <span class="notice-icon" aria-hidden="true">!</span>
           <p id="noticeText"></p>
-          <button id="noticeAction" class="notice-action" type="button">Review</button>
+          <button id="noticeAction" class="notice-action" type="button">查看</button>
         </div>
 
         <section class="headers-card" aria-labelledby="requestHeadersHeading">
           <div class="section-title-row">
-            <button id="collapseButton" class="collapse-button" type="button" aria-label="Collapse request headers" aria-expanded="true">−</button>
-            <h1 id="requestHeadersHeading">Request headers</h1>
+            <button id="collapseButton" class="collapse-button" type="button" aria-label="收起请求头" aria-expanded="true">−</button>
+            <h1 id="requestHeadersHeading">请求头</h1>
           </div>
 
           <div id="headersContent">
             <div id="headersList" class="headers-list"></div>
             <button id="addHeaderButton" class="add-header-button" type="button">
               <span class="large-plus">＋</span>
-              <span>Add request header</span>
+              <span>添加请求头</span>
             </button>
           </div>
         </section>
 
-        <section class="scope-panel" aria-label="Modification scope">
-          <p id="scopeCopy">Your modifications are being applied to all requests. Add a filter to limit the modification to certain URLs or tabs.</p>
+        <section class="scope-panel" aria-label="作用范围">
+          <p id="scopeCopy">修改当前作用于所有请求。添加过滤可限定 URL 或标签页。</p>
           <div class="scope-actions">
-            <button id="addModButton" class="blue-button" type="button"><span>＋</span> Mod</button>
+            <button id="addModButton" class="blue-button" type="button"><span>＋</span> 修改</button>
             <button id="filterButton" class="blue-button" type="button">
               <svg viewBox="0 0 36 36" aria-hidden="true"><path d="M3 5h30L22 18v12l-8-4v-8z"></path></svg>
-              Filter
+              过滤
             </button>
+          </div>
+          <div class="scope-extras">
+            <button id="scopeButton" class="ghost-button" type="button" title="排除域名、请求方法与资源类型">范围</button>
+            <button id="tabScopeButton" class="ghost-button" type="button" aria-pressed="false" title="只修改来自此标签页的请求">仅此标签页</button>
           </div>
         </section>
       </main>
     </div>
 
     <div id="drawerBackdrop" class="drawer-backdrop" aria-hidden="true"></div>
-    <aside id="profileDrawer" class="profile-drawer" aria-label="Profile menu" aria-hidden="true">
+    <aside id="profileDrawer" class="profile-drawer" aria-label="配置菜单" aria-hidden="true">
       <div class="drawer-title">
-        <button id="closeDrawerButton" type="button" aria-label="Close menu">‹</button>
+        <button id="closeDrawerButton" type="button" aria-label="关闭菜单">‹</button>
         <span class="drawer-logo">⌘</span>
         <strong>Header Profiles</strong>
       </div>
       <label class="drawer-search">
-        <input id="profileSearchInput" type="search" placeholder="Search profiles" aria-label="Search profiles">
+        <input id="profileSearchInput" type="search" placeholder="搜索配置" aria-label="搜索配置">
         <span>⌕</span>
       </label>
-      <nav id="drawerProfileList" class="drawer-profile-list" aria-label="All profiles"></nav>
+      <nav id="drawerProfileList" class="drawer-profile-list" aria-label="全部配置"></nav>
       <div class="drawer-actions">
-        <button type="button" data-drawer-action="add">▣ <span>Add profile</span></button>
-        <button type="button" data-drawer-action="sort">↧ <span>Sort profiles</span></button>
+        <button type="button" data-drawer-action="add">▣ <span>添加配置</span></button>
+        <button type="button" data-drawer-action="sort">↧ <span>排序配置</span></button>
       </div>
       <div class="drawer-tools">
-        <button type="button" data-drawer-action="floating">◉ <span>Floating tools</span><em>Off</em></button>
-        <button type="button" data-drawer-action="help">? <span>Help</span></button>
+        <button type="button" data-drawer-action="floating">◉ <span>悬浮工具</span><em>关</em></button>
+        <button type="button" data-drawer-action="help">? <span>帮助</span></button>
       </div>
     </aside>
 
     <div id="profileContextMenu" class="context-menu profile-context-menu" role="menu" hidden>
-      <button type="button" role="menuitemcheckbox" data-profile-action="always-on">□ Always stay on</button>
-      <button type="button" role="menuitemcheckbox" data-profile-action="auto">□ Auto-activate on URL filters</button>
-      <button type="button" role="menuitem" data-profile-action="add">▣ Add profile</button>
-      <button type="button" role="menuitem" data-profile-action="clone">▣ Clone profile</button>
-      <button type="button" role="menuitem" data-profile-action="delete">× Delete profile</button>
+      <button type="button" role="menuitemcheckbox" data-profile-action="always-on">□ 始终生效</button>
+      <button type="button" role="menuitemcheckbox" data-profile-action="auto">□ 按 URL 过滤自动生效</button>
+      <button type="button" role="menuitem" data-profile-action="add">▣ 添加配置</button>
+      <button type="button" role="menuitem" data-profile-action="clone">▣ 克隆配置</button>
+      <button type="button" role="menuitem" data-profile-action="delete">× 删除配置</button>
       <hr>
-      <button type="button" role="menuitem" data-profile-action="down">↓ Move down</button>
-      <button type="button" role="menuitem" data-profile-action="up">↑ Move up</button>
+      <button type="button" role="menuitem" data-profile-action="down">↓ 下移</button>
+      <button type="button" role="menuitem" data-profile-action="up">↑ 上移</button>
     </div>
 
     <div id="headerContextMenu" class="context-menu header-context-menu" role="menu" hidden>
-      <button type="button" role="menuitem" data-header-action="expand">↗ Expand</button>
-      <button type="button" role="menuitem" data-header-action="duplicate">▣ Duplicate</button>
-      <button type="button" role="menuitem" data-header-action="only">◎ Keep only this value</button>
-      <button type="button" role="menuitem" data-header-action="clear">× Clear value</button>
-      <button type="button" role="menuitemcheckbox" data-header-action="comment">☑ Show comment</button>
+      <button type="button" role="menuitem" data-header-action="expand">↗ 展开</button>
+      <button type="button" role="menuitem" data-header-action="duplicate">▣ 复制</button>
+      <button type="button" role="menuitem" data-header-action="only">◎ 只保留此值</button>
+      <button type="button" role="menuitem" data-header-action="clear">× 清空值</button>
+      <button type="button" role="menuitemcheckbox" data-header-action="comment">☑ 显示备注</button>
       <hr>
-      <button type="button" role="menuitem" data-header-action="down">↓ Move down</button>
-      <button type="button" role="menuitem" data-header-action="up">↑ Move up</button>
+      <button type="button" role="menuitem" data-header-action="down">↓ 下移</button>
+      <button type="button" role="menuitem" data-header-action="up">↑ 上移</button>
       <hr>
-      <button type="button" role="menuitemcheckbox" data-header-action="append">□ Append instead of override</button>
-      <button type="button" role="menuitemcheckbox" data-header-action="remove">⊖ Remove instead of override</button>
+      <button type="button" role="menuitemcheckbox" data-header-action="append">□ 追加而不是覆盖</button>
+      <button type="button" role="menuitemcheckbox" data-header-action="remove">⊖ 删除而不是覆盖</button>
     </div>
 
     <dialog id="filterDialog" class="modal">
       <form method="dialog" class="modal-card">
         <div class="modal-header">
           <div>
-            <p class="eyebrow">ACTIVE PROFILE</p>
-            <h2>URL filters</h2>
+            <p class="eyebrow">当前配置</p>
+            <h2>URL 过滤</h2>
           </div>
-          <button class="icon-close" value="cancel" aria-label="Close filter dialog">×</button>
+          <button class="icon-close" value="cancel" aria-label="关闭过滤对话框">×</button>
         </div>
-        <p class="modal-copy">Only requests matching at least one enabled filter will be modified. Leave this list empty to apply headers to every URL.</p>
+        <p class="modal-copy">只有匹配至少一个启用过滤的请求才会被修改；留空则对所有 URL 生效。</p>
         <div id="filtersList" class="filters-list"></div>
-        <button id="addFilterButton" class="outline-button" type="button">＋ Add URL filter</button>
+        <button id="addFilterButton" class="outline-button" type="button">＋ 添加 URL 过滤</button>
         <div class="filter-help">
-          <strong>Chrome URL filter examples</strong>
+          <strong>Chrome URL 过滤示例</strong>
           <code>||example.com</code>
           <code>|https://api.example.com/</code>
         </div>
         <div class="modal-footer">
-          <button class="secondary-button" value="cancel">Cancel</button>
-          <button id="saveFiltersButton" class="primary-button" value="default">Apply filters</button>
+          <button class="secondary-button" value="cancel">取消</button>
+          <button id="saveFiltersButton" class="primary-button" value="default">应用过滤</button>
         </div>
       </form>
     </dialog>
@@ -192,20 +196,20 @@
       <form method="dialog" class="modal-card help-card">
         <div class="modal-header">
           <div>
-            <p class="eyebrow">QUICK GUIDE</p>
-            <h2>How it works</h2>
+            <p class="eyebrow">快速上手</p>
+            <h2>使用说明</h2>
           </div>
-          <button class="icon-close" value="cancel" aria-label="Close help dialog">×</button>
+          <button class="icon-close" value="cancel" aria-label="关闭帮助">×</button>
         </div>
         <ol>
-          <li>Edit a header name and value. Changes save automatically.</li>
-          <li>Use the checkbox to include or exclude a row.</li>
-          <li>Add URL filters when the header should not apply to all requests.</li>
-          <li>Switch profiles from the numbered circles on the left.</li>
-          <li>Turn on “Auto-activate on URL filters” to apply a profile only to matching hosts (for example ppe vs qa).</li>
-          <li>Refresh the target page after changing a rule.</li>
+          <li>编辑请求头名称与值，改动会自动保存。</li>
+          <li>用复选框启用或停用某一行。</li>
+          <li>当请求头不应作用于所有请求时，添加 URL 过滤。</li>
+          <li>用左侧编号圆圈切换配置。</li>
+          <li>打开“按 URL 过滤自动生效”，配置就只作用于匹配的域名（例如 ppe / qa）。</li>
+          <li>修改规则后请刷新目标页面。</li>
         </ol>
-        <button class="primary-button full-button" value="default">Got it</button>
+        <button class="primary-button full-button" value="default">知道了</button>
       </form>
     </dialog>
 
@@ -213,19 +217,54 @@
       <form method="dialog" class="modal-card header-editor-card">
         <div class="modal-header">
           <div>
-            <p class="eyebrow">REQUEST HEADER</p>
-            <h2>Expanded editor</h2>
+            <p class="eyebrow">请求头</p>
+            <h2>展开编辑器</h2>
           </div>
-          <button class="icon-close" value="cancel" aria-label="Close header editor">×</button>
+          <button class="icon-close" value="cancel" aria-label="关闭展开编辑器">×</button>
         </div>
-        <label>Header name<input id="editorHeaderName" spellcheck="false"></label>
-        <label>Header value<textarea id="editorHeaderValue" rows="5" spellcheck="false"></textarea></label>
-        <label>Comment<input id="editorHeaderComment" placeholder="Optional note"></label>
-        <label>Operation<select id="editorHeaderOperation"><option value="set">Override existing value</option><option value="append">Append to existing value</option><option value="remove">Remove the header</option></select></label>
+        <label>请求头名称<input id="editorHeaderName" spellcheck="false"></label>
+        <label>请求头值<textarea id="editorHeaderValue" rows="5" spellcheck="false"></textarea></label>
+        <label>备注<input id="editorHeaderComment" placeholder="可选备注"></label>
+        <label>操作<select id="editorHeaderOperation"><option value="set">覆盖现有值</option><option value="append">追加到现有值</option><option value="remove">删除该请求头</option></select></label>
         <p id="editorOperationHelp" class="operation-help"></p>
         <div class="modal-footer">
-          <button class="secondary-button" value="cancel">Cancel</button>
-          <button id="saveHeaderEditorButton" class="primary-button" value="default">Save header</button>
+          <button class="secondary-button" value="cancel">取消</button>
+          <button id="saveHeaderEditorButton" class="primary-button" value="default">保存请求头</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="scopeDialog" class="modal">
+      <form method="dialog" class="modal-card scope-card">
+        <div class="modal-header">
+          <div>
+            <p class="eyebrow">当前配置</p>
+            <h2>请求范围</h2>
+          </div>
+          <button class="icon-close" value="cancel" aria-label="关闭范围对话框">×</button>
+        </div>
+        <p class="modal-copy">缩小该配置作用的请求范围。全部可选，留空表示“全部”。</p>
+
+        <label class="scope-field">排除域名
+          <textarea id="excludedDomainsInput" rows="4" spellcheck="false" placeholder="analytics.example.com&#10;cdn.other.test"></textarea>
+        </label>
+        <p class="scope-hint">每行一个域名，自动包含子域名。</p>
+
+        <div class="scope-group">
+          <strong>请求方法</strong>
+          <p class="scope-hint">留空表示所有方法。</p>
+          <div id="methodsList" class="chip-list"></div>
+        </div>
+
+        <div class="scope-group">
+          <strong>资源类型</strong>
+          <p class="scope-hint">留空表示所有资源类型。</p>
+          <div id="resourceTypesList" class="chip-list"></div>
+        </div>
+
+        <div class="modal-footer">
+          <button class="secondary-button" value="cancel">取消</button>
+          <button id="saveScopeButton" class="primary-button" value="default">应用范围</button>
         </div>
       </form>
     </dialog>
@@ -234,15 +273,15 @@
       <form method="dialog" class="modal-card confirm-card">
         <div class="modal-header">
           <div>
-            <p class="eyebrow">CONFIRM</p>
-            <h2 id="confirmTitle">Are you sure?</h2>
+            <p class="eyebrow">确认</p>
+            <h2 id="confirmTitle">确定吗？</h2>
           </div>
-          <button class="icon-close" value="cancel" aria-label="Cancel">×</button>
+          <button class="icon-close" value="cancel" aria-label="取消">×</button>
         </div>
         <p class="modal-copy" id="confirmBody"></p>
         <div class="modal-footer">
-          <button class="secondary-button" value="cancel">Cancel</button>
-          <button id="confirmAcceptButton" class="danger-button" value="accept">Delete</button>
+          <button class="secondary-button" value="cancel">取消</button>
+          <button id="confirmAcceptButton" class="danger-button" value="accept">删除</button>
         </div>
       </form>
     </dialog>
@@ -252,12 +291,12 @@
         <div class="modal-header">
           <div>
             <p class="eyebrow">HEADER PROFILES</p>
-            <h2 id="featureDialogTitle">Feature</h2>
+            <h2 id="featureDialogTitle">功能</h2>
           </div>
-          <button class="icon-close" value="cancel" aria-label="Close dialog">×</button>
+          <button class="icon-close" value="cancel" aria-label="关闭对话框">×</button>
         </div>
         <div id="featureDialogContent" class="feature-content"></div>
-        <button class="primary-button full-button" value="default">Done</button>
+        <button class="primary-button full-button" value="default">完成</button>
       </form>
     </dialog>
 
@@ -266,26 +305,26 @@
 
     <template id="headerRowTemplate">
       <div class="header-row">
-        <label class="custom-checkbox" title="Enable this header">
+        <label class="custom-checkbox" title="启用此请求头">
           <input class="header-enabled" type="checkbox">
           <span aria-hidden="true"></span>
         </label>
-        <input class="header-name" aria-label="Header name" placeholder="Header name" spellcheck="false">
-        <input class="header-value" aria-label="Header value" placeholder="Header value" spellcheck="false">
-        <button class="delete-header" type="button" aria-label="Delete header" title="Delete header">×</button>
-        <button class="drag-handle" type="button" aria-label="Header options" title="Header options"><span></span><span></span><span></span></button>
-        <input class="header-comment" aria-label="Header comment" placeholder="Add a comment…">
+        <input class="header-name" aria-label="请求头名称" placeholder="请求头名称" spellcheck="false">
+        <input class="header-value" aria-label="请求头值" placeholder="请求头值" spellcheck="false">
+        <button class="delete-header" type="button" aria-label="删除请求头" title="删除请求头">×</button>
+        <button class="drag-handle" type="button" aria-label="请求头选项" title="请求头选项"><span></span><span></span><span></span></button>
+        <input class="header-comment" aria-label="请求头备注" placeholder="添加备注…">
       </div>
     </template>
 
     <template id="filterRowTemplate">
       <div class="filter-row">
-        <label class="custom-checkbox compact-check" title="Enable this filter">
+        <label class="custom-checkbox compact-check" title="启用此过滤">
           <input class="filter-enabled" type="checkbox">
           <span aria-hidden="true"></span>
         </label>
-        <input class="filter-pattern" aria-label="URL filter" placeholder="||example.com" spellcheck="false">
-        <button class="delete-filter" type="button" aria-label="Delete filter">×</button>
+        <input class="filter-pattern" aria-label="URL 过滤" placeholder="||example.com" spellcheck="false">
+        <button class="delete-filter" type="button" aria-label="删除过滤">×</button>
       </div>
     </template>
 

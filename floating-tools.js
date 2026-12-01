@@ -66,14 +66,14 @@
           i { position:absolute; right:-3px; bottom:-3px; width:12px; height:12px; border:2px solid white; border-radius:50%; background:#18a24b; }
           button.off i { background:#ef2632; }
         </style>
-        <button type="button" title="Click: pause/resume headers · Right-click: open settings"><span>H</span><i></i></button>`;
+        <button type="button" title="点击：暂停/恢复请求头 · 右键：打开设置"><span>H</span><i></i></button>`;
       shadow.querySelector("button").addEventListener("click", async () => {
         const button = shadow.querySelector("button");
         const response = await send({ type: "TOGGLE_GLOBAL" });
         if (!response) return;
         if (response.locked) {
           flashLocked(button);
-          button.title = "Always stay enabled is on, so pause is disabled";
+          button.title = "已开启“始终保持启用”，无法暂停";
           return;
         }
         if (response.state) {
@@ -99,7 +99,7 @@
     const index = Math.max(0, currentState.profiles.findIndex((item) => item.id === profile?.id));
     button.querySelector("span").textContent = String(index + 1);
     button.classList.toggle("off", !currentState.globallyEnabled);
-    button.title = `${profile?.name || "Header Profiles"} · ${currentState.globallyEnabled ? "ON" : "OFF"}\nClick: pause/resume · Right-click: open settings`;
+    button.title = `${profile?.name || "Header Profiles"} · ${currentState.globallyEnabled ? "开" : "关"}\n点击：暂停/恢复 · 右键：打开设置`;
   }
 
   chrome.storage.local.get(STORAGE_KEY).then((result) => {

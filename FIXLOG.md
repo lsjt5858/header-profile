@@ -251,6 +251,44 @@ npm run smoke → smoke passed
 
 ---
 
+## 10. P1 第三批（全量收尾）：请求范围、按标签页生效、中文化
+
+> 同样只改工作区，**未提交**。
+
+**10.1 请求范围：排除域名 / 方法 / 资源类型（P1 #12）**
+- 数据模型：`profile.scope = { excludedDomains, methods, resourceTypes }`，`normalizeScope()` 负责去重、大小写、白名单与上限（域名 50 条），`isValidDomain()` 拒绝带协议/路径/空格/通配符的输入。
+- 编译：`buildCondition()` 输出 `excludedRequestDomains`、`requestMethods`（DNR 要求小写）、`resourceTypes`（空 = 全部）。
+- 交互：scope 面板新增 `范围` 按钮与对话框（排除域名 textarea + 方法 chips + 资源类型 chips）；`scopeCopy` 汇总为“URL 过滤 · 排除域名 · 方法 · 资源类型”。
+- 迁移：`STATE_VERSION` 4 → 5，`MIGRATIONS[4]` 为旧 profile 补 `scope`。
+
+**10.2 按标签页生效（P1 #11）**
+- `compile(state, { tabIds })` 给每条规则加 `condition.tabIds`；service worker 从 `chrome.storage.session` 的 `headerProfilesTabScope` 读取当前限制的 tabId 并传入。
+- popup 打开时记录来源 tab（`headerProfilesTargetTab`），`仅此标签页` 开关写入/清除限制；SW 监听 session 变化即时重下发，并在 `tabs.onRemoved` 时自动清理。
+- 预览面板与规则应用都带上同一 tab 限制，避免“看到的不等于生效的”。
+
+**10.3 中文化（P1 #26，按“个人使用”取舍为中文单语言）**
+- `dashboard.html`、`dashboard.js`、`rule-compiler.js` 告警、`floating-tools.js`、`background.js` 徽标标题、`manifest.json` 描述全部改为中文；`lang="zh-CN"`。
+- 不引入双语框架：单人维护、单人使用，双语切换的收益低于维护成本；将来要上架或共享时再抽字典。
+- **事故记录**：第一轮用“整串替换”做翻译时，短词（`Filter`/`Profile`/`Scope`/`Comment`/`Mod` 等）命中了驼峰标识符，产生 `active过滤s`、`show修改al`、`validate过滤` 等 35 个损坏标识符。已通过“受损 token → 原 token”的定向回滚全部修复，并用脚本扫描确认无残留中文标识符；`node --check`、单测与无头渲染均通过。教训：翻译必须按“文本节点/属性/字符串字面量”精确定位，不能全文替换。
+
+**10.4 独立代码审核（只读 subagent）与修复**
+- **BLOCKER**：`condition.tabIds` 只允许出现在 **session 规则**里，之前全部发成 dynamic 规则。Chrome 会整批拒绝 → 二分后所有规则被剔除 → 反而把原本生效的规则清空。已改为：有 tab 限制时整包走 `updateSessionRules` / `getSessionRules`，并清空 dynamic；取消时反向切回；两套规则永不同时生效。假 chrome 现在会**主动拒绝** dynamic 规则里的 `tabIds`，防止回归。
+- **MAJOR**：`normalizeScope` 先截断 50 再 dedupe，重复行会吃掉配额、悄悄丢掉合法域名 → 改为先 dedupe 再截断。
+- **MAJOR**：scope 对话框直接写 `profile.scope`，绕过校验/上限，导致“界面显示 60 个、实际只下发 50 个” → 改为走 `normalizeScope`，并在提示里报告被忽略的条数。
+- **MINOR**：tab 限制写入失败时仍把 `tabScope` 置位（界面说开着、实际没生效）→ 改为写成功后再更新状态；“仅此标签页”限定在 popup 中使用；读取 session 失败时**fail closed**（不降级成全站规则）；标签页关闭清理时二次读取避免误删新限制；预览面板按排除域名过滤命中结果并提示“方法/资源类型无法从 URL 推断”；`connect` 方法补进枚举；芯片渲染接受已存在的非白名单资源类型（否则导入后无法取消）；`:has` 之外补 `.chip.checked` 兜底（Chrome 102–104）；导入错误测试恢复消息断言；备份原因、确认按钮、徽标提示等中文残留一并补齐。
+
+**验证**
+```
+npm run check → check passed
+npm test      → 37 passed（33 compiler + 4 service worker）
+npm run smoke → smoke passed
+```
+无头 Chrome 注入“auto + scope（排除域名/GET/XHR）”状态：页面中文渲染正常、`范围`/`仅此标签页` 按钮存在、无 JS 异常；无过滤的 auto profile 正确产生 2 条“已忽略”告警。
+
+**仍未做（P2，自主取舍）**：响应头、值遮罩、值模板、header 搜索/批量操作、稳定编号、非激活 profile 改名、悬浮球切 profile、`chrome.commands`、`storage.sync`、跨 profile 冲突提示、撤销持久化、popup 窄窗自适应。
+
+---
+
 ## P0 对照表与最终验证
 
 | P0 | 状态 | 落地位置 |
@@ -271,7 +309,7 @@ npm run smoke → smoke passed
 - `npm run smoke` → smoke passed（无头 Chrome 渲染 dashboard.html）
 - `npm run package` → `dist/header-profiles-1.1.0.zip`（33.0 KiB）
 
-**仍待处理（P1/P2，见评审清单）**：按 tab 生效、排除域名/方法/资源类型、响应头、值遮罩/变量、i18n、`chrome.commands` 快捷键、权限最小化（`optional_host_permissions` + 动态注册 content script）、Playwright E2E。
+**P1 已全部完成**；P2 见 §10 末尾清单。
 
 **提交记录（`git log --oneline`）**
 

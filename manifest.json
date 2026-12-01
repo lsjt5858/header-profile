@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Header Profiles",
   "version": "1.1.0",
-  "description": "Create switchable profiles that modify request headers with optional URL filters.",
+  "description": "创建可切换的请求头配置：URL 过滤、按域名自动生效、请求范围限定。",
   "minimum_chrome_version": "102",
   "permissions": [
     "declarativeNetRequest",
@@ -27,7 +27,7 @@
     }
   ],
   "action": {
-    "default_title": "Open Header Profiles",
+    "default_title": "打开 Header Profiles",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon-16.png",
