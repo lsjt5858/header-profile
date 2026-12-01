@@ -169,3 +169,33 @@ npm run package → dist/header-profiles-1.1.0.zip · 32.3 KiB
 - `npm run package` 产出 1.1.0 zip
 
 **仍待处理（P1/P2，见评审清单）**：按 tab 生效、按域名自动切 profile、导入 ModHeader/curl、响应头、值遮罩/变量、i18n、`chrome.commands` 快捷键、权限最小化（`optional_host_permissions` + 动态注册 content script）、E2E 主流程。
+
+---
+
+## 7. 集成测试发现并修掉的真问题：一条坏 header 会连累同 profile 的其它 header
+
+**背景**：第 6 条跑通 `npm test` 后补了一个 service worker 集成测试（`tests/background.test.js`，用假的 `chrome` 对象驱动真实 `background.js`）。它立刻暴露了一个第 3 条没覆盖到的场景。
+
+**问题**
+- `compile()` 把一个 profile 的所有 header 打包进**同一条** DNR 规则的 `requestHeaders` 数组（这是减少规则数的常见做法）。
+- 但 Chrome 的拒绝粒度是“规则”，不是“header 条目”：只要一条规则里混进一个它不允许改的 header，**整条规则**被拒 → 同 profile 的其它合法 header 一起失效；之前的二分只能按“规则”剔除，无法救回同规则内的邻居。
+- 已有的编译期校验只覆盖已知非法（名字非法、`content-length`、CR/LF），对 Chrome 侧才判定的“不可修改 header”无能为力。
+
+**做法**
+- `applyResilient()` 增加一层回退：当失败单元是**单条多 header 规则**时，把它拆成“一 header 一条规则”再递归二分；这样非法条目被单独剔除，合法条目全部保留。
+- `replaceRules()` 下发前统一重排规则 id，保证拆分后的 id 唯一（原来固定从 1000 递增，拆分复用会撞 id）。
+- 尝试上限 32 → 64，异常时把剩余规则标记为 rejected 而不是无限重试。
+- 新增 `tests/background.test.js`（4 条）：
+  1. 被拒规则单独剔除、合法规则保留、status/badge 变为 `!`；
+  2. status 携带 compiler warnings 与时间戳；
+  3. `TOGGLE_GLOBAL` 暂停/恢复会真实清空或重建规则，`alwaysStayEnabled` 时返回 `locked`；
+  4. 未知消息返回 false 不抛错。
+
+**影响文件**：`background.js`、`tests/background.test.js`
+
+**验证**
+```
+npm test → 16 passed（12 compiler + 4 service worker 集成）
+npm run check → check passed · 2 test file(s) · manifest 1.1.0
+npm run smoke → smoke passed
+```

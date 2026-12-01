@@ -1,0 +1,180 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// ---- fake chrome surface -------------------------------------------------
+const storage = {};
+const session = {};
+let dynamicRules = [];
+const appliedSnapshots = [];
+const badge = {};
+const messageHandlers = [];
+
+const changeListeners = [];
+
+function emitChanges(changes) {
+  for (const listener of changeListeners) listener(changes, "local");
+}
+
+function readKey(store, key) {
+  if (typeof key === "string") return { [key]: store[key] };
+  if (Array.isArray(key)) return Object.fromEntries(key.map((entry) => [entry, store[entry]]));
+  return { ...store };
+}
+
+global.importScripts = () => require("../rule-compiler.js");
+
+global.chrome = {
+  storage: {
+    local: {
+      async get(key) {
+        return readKey(storage, key);
+      },
+      async set(values) {
+        const changes = {};
+        for (const [key, value] of Object.entries(values)) {
+          changes[key] = { oldValue: storage[key], newValue: value };
+        }
+        Object.assign(storage, values);
+        emitChanges(changes);
+      }
+    },
+    session: {
+      async get(key) {
+        return readKey(session, key);
+      },
+      async set(values) {
+        Object.assign(session, values);
+      }
+    },
+    onChanged: {
+      addListener(listener) {
+        changeListeners.push(listener);
+      }
+    }
+  },
+  runtime: {
+    onInstalled: { addListener() {} },
+    onStartup: { addListener() {} },
+    onMessage: { addListener(handler) { messageHandlers.push(handler); } }
+  },
+  declarativeNetRequest: {
+    async getDynamicRules() {
+      return dynamicRules;
+    },
+    async updateDynamicRules({ addRules }) {
+      // Simulate Chrome rejecting a rule that touches a header it cannot set.
+      const poison = addRules.find((rule) =>
+        (rule.action?.requestHeaders || []).some((header) => header.header === "x-poison")
+      );
+      if (poison) throw new Error("Rule with id 0 specifies a request header Chrome cannot modify");
+      dynamicRules = addRules.slice();
+      appliedSnapshots.push(addRules.length);
+    }
+  },
+  action: {
+    async setBadgeText({ text }) { badge.text = text; },
+    async setBadgeBackgroundColor({ color }) { badge.color = color; },
+    async setBadgeTextColor({ color }) { badge.textColor = color; },
+    async setTitle({ title }) { badge.title = title; }
+  },
+  tabs: {
+    async create() {}
+  }
+};
+
+// Seed a configuration where one row is valid and one row is rejected by
+// "Chrome", before the service worker boots.
+require("../rule-compiler.js");
+const { normalizeState } = globalThis.HeaderRuleCompiler;
+storage.headerProfilesState = normalizeState({
+  version: 3,
+  revision: 1,
+  globallyEnabled: true,
+  activeProfileId: "p1",
+  settings: { showComments: false, alwaysStayEnabled: false, floatingTools: false },
+  profiles: [
+    {
+      id: "p1",
+      name: "P1",
+      color: "#4b4e60",
+      alwaysOn: false,
+      headers: [
+        { id: "good", name: "x-tt-env", value: "ppe_bytehouse", enabled: true },
+        { id: "bad", name: "x-poison", value: "boom", enabled: true }
+      ],
+      filters: [{ id: "f1", pattern: "||bytehouse", enabled: true }]
+    }
+  ]
+});
+
+// A rejected rule is the point of this test; the status assertions below are
+// stronger than the console warning the service worker emits.
+console.warn = () => {};
+
+require("../background.js");
+
+test("a rejected rule is removed on its own and reported", async () => {
+  await sleep(500);
+
+  assert.equal(dynamicRules.length, 1, "the valid rule must survive");
+  assert.deepEqual(dynamicRules[0].action.requestHeaders, [
+    { header: "x-tt-env", operation: "set", value: "ppe_bytehouse" }
+  ]);
+  assert.ok(appliedSnapshots.length >= 1, "rules must be applied through the fallback path");
+
+  const status = session.headerProfilesStatus;
+  assert.equal(status.ok, false);
+  assert.equal(status.appliedRuleCount, 1);
+  assert.equal(status.rejected.length, 1);
+  assert.deepEqual(status.rejected[0].headers, ["x-poison: boom"]);
+  assert.match(status.rejected[0].error, /cannot modify/);
+
+  assert.equal(badge.text, "!");
+  assert.equal(badge.color, "#d32f2f");
+  assert.match(badge.title, /rejected|Header Profiles/i);
+});
+
+test("the status keeps compiler warnings for the dashboard", async () => {
+  const status = session.headerProfilesStatus;
+  assert.ok(Array.isArray(status.warnings));
+  assert.equal(typeof status.warningCount, "number");
+  assert.equal(typeof status.at, "number");
+});
+
+test("TOGGLE_GLOBAL pauses, persists and respects alwaysStayEnabled", async () => {
+  assert.equal(messageHandlers.length, 1, "the service worker must register one message handler");
+  const handler = messageHandlers[0];
+
+  const toggle = () =>
+    new Promise((resolve) => {
+      const handled = handler({ type: "TOGGLE_GLOBAL" }, {}, resolve);
+      assert.equal(handled, true, "async messages must keep the channel open");
+    });
+
+  await toggle();
+  await sleep(400);
+  assert.equal(storage.headerProfilesState.globallyEnabled, false);
+  assert.deepEqual(dynamicRules, [], "pausing must clear the dynamic rules");
+
+  await toggle();
+  await sleep(400);
+  assert.equal(storage.headerProfilesState.globallyEnabled, true);
+  assert.equal(dynamicRules.length, 1);
+
+  // With "always stay enabled" on, pausing must be refused.
+  storage.headerProfilesState = {
+    ...storage.headerProfilesState,
+    globallyEnabled: true,
+    settings: { ...storage.headerProfilesState.settings, alwaysStayEnabled: true }
+  };
+  const locked = await toggle();
+  assert.equal(locked.locked, true);
+  assert.equal(locked.state.globallyEnabled, true);
+});
+
+test("unknown messages are ignored instead of throwing", () => {
+  const handler = messageHandlers[0];
+  assert.equal(handler({ type: "NOPE" }, {}, () => {}), false);
+});

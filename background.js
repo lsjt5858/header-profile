@@ -24,9 +24,11 @@ async function ensureState() {
 
 async function replaceRules(rules) {
   const existing = await chrome.declarativeNetRequest.getDynamicRules();
+  // Renumber on the way out so split rules always keep unique ids.
+  const prepared = rules.map((rule, index) => ({ ...rule, id: 1000 + index }));
   await chrome.declarativeNetRequest.updateDynamicRules({
     removeRuleIds: existing.map((rule) => rule.id),
-    addRules: rules
+    addRules: prepared
   });
 }
 
@@ -38,7 +40,7 @@ async function replaceRules(rules) {
 async function applyResilient(rules) {
   const accepted = [];
   const rejected = [];
-  const MAX_ATTEMPTS = 32;
+  const MAX_ATTEMPTS = 64;
   let attempts = 0;
 
   const attempt = async (batch) => {
@@ -53,7 +55,20 @@ async function applyResilient(rules) {
       accepted.push(...batch);
     } catch (error) {
       if (batch.length <= 1) {
-        rejected.push({ rule: batch[0], error: error?.message || String(error) });
+        const rule = batch[0];
+        const headers = rule?.action?.requestHeaders || [];
+        // Chrome rejects a whole rule, so a single unsupported header inside a
+        // grouped rule used to hide every other header of the same profile.
+        // Split the rule into one rule per header and retry.
+        if (headers.length > 1) {
+          const split = headers.map((header) => ({
+            ...rule,
+            action: { ...rule.action, requestHeaders: [header] }
+          }));
+          await attempt(split);
+          return;
+        }
+        rejected.push({ rule, error: error?.message || String(error) });
         return;
       }
       const mid = Math.ceil(batch.length / 2);
