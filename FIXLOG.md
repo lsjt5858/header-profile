@@ -27,3 +27,29 @@
 - `node --check` 三个脚本均通过。
 
 **已知后续**：`compile()` 现在会返回 `warnings`，界面消费放到第 2 条。
+
+---
+
+## 2. 保存与并发：即时落盘 + 跨视图同步 + 规则不再“全灭”（P0 #3 / #4 / #5）
+
+**问题**
+- 输入框 450ms 防抖后才保存；popup 一关，定时器被销毁 → 最后一次编辑丢失。
+- popup 与 options 页各自持有 state、各自整份回写，后写的覆盖先写的，且界面永不刷新。
+- `updateDynamicRules` 是原子的：一条非法规则会让整次更新失败，旧规则继续在跑，用户只看到一个 toast。
+
+**做法**
+- 保存改成立即写 `chrome.storage.local`（去掉 debounce），并把 `revision` 单调递增写入；连续写入严格递增（`max(now, revision+1)`）。
+- `chrome.storage.onChanged` 监听：收到更高 `revision` 就 `adoptRemoteState()` 重渲染，并**恢复焦点/光标位置**，避免同步打断输入。
+- 撤销粒度改为“一次字段编辑会话一条记录”（`beginEdit/endEdit`），不再点一下输入框就产生一条空撤销。
+- service worker 改为**存储驱动**：监听 storage 变化 → 120ms 防抖 + 串行执行编译与下发；启动/安装时自动重试。
+- 规则应用改为 `applyResilient()`：批量失败时二分定位，剔除被 Chrome 拒绝的规则、保留其余规则，并把 `{accepted, rejected, error}` 写入 `chrome.storage.session` 的 `headerProfilesStatus`，同时更新 badge（`ON` / `OFF` / `!`）。
+- `GET_STATE` / `SAVE_AND_APPLY` 消息删除：页面直接读写 storage，少一条会丢的异步链路。
+- `minimum_chrome_version` 提升到 102（`chrome.storage.session`）。
+
+**影响文件**：`background.js`（重写）、`dashboard.js`、`manifest.json`
+
+**验证**
+- `node --check` 全部脚本通过；`node --test` 12 passed。
+- 规则应用失败路径由二分逻辑兜底（最多 32 次尝试），失败信息会进 status 供下一步的 UI 展示。
+
+**已知后续**：status/warnings 的界面展示在第 3 条完成。

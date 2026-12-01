@@ -50,7 +50,6 @@ const elements = {
 let state = normalizeState(DEFAULT_STATE);
 let undoStack = [];
 let redoStack = [];
-let saveTimer;
 let toastTimer;
 let draggedHeaderId = null;
 let filterDraft = [];
@@ -84,42 +83,58 @@ function isExtensionPage() {
 
 async function loadState() {
   if (isExtensionPage()) {
-    const response = await chrome.runtime.sendMessage({ type: "GET_STATE" });
-    if (!response?.ok) throw new Error(response?.error || "Could not read extension state");
-    return normalizeState(response.state);
+    const stored = await chrome.storage.local.get(STORAGE_KEY);
+    if (!stored[STORAGE_KEY]) {
+      const initial = normalizeState(DEFAULT_STATE);
+      await chrome.storage.local.set({ [STORAGE_KEY]: initial });
+      return initial;
+    }
+    return normalizeState(stored[STORAGE_KEY]);
   }
 
   const stored = localStorage.getItem(STORAGE_KEY);
   return normalizeState(stored ? JSON.parse(stored) : DEFAULT_STATE);
 }
 
+/**
+ * Writes the whole configuration on every change. There is deliberately no
+ * debounce: the popup document can be destroyed at any moment, and a pending
+ * timer used to swallow the last edit.
+ */
 async function persistState() {
   const payload = clone(state);
+  payload.revision = Math.max(Date.now(), (state.revision || 0) + 1);
+  state.revision = payload.revision;
 
   if (isExtensionPage()) {
-    const response = await chrome.runtime.sendMessage({ type: "SAVE_AND_APPLY", state: payload });
-    if (!response?.ok) throw new Error(response?.error || "Chrome rejected the request rules");
-    return response;
+    await chrome.storage.local.set({ [STORAGE_KEY]: payload });
+  } else {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
   }
 
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-  return { appliedRuleCount: payload.globallyEnabled ? 1 : 0, preview: true };
+  return { appliedRuleCount: compile(payload).rules.length, preview: !isExtensionPage() };
 }
 
-function scheduleSave({ immediate = false } = {}) {
-  clearTimeout(saveTimer);
-  const save = async () => {
-    try {
-      const result = await persistState();
-      const suffix = result.preview ? " (preview mode)" : "";
-      showToast(`Saved · ${result.appliedRuleCount} active rule${result.appliedRuleCount === 1 ? "" : "s"}${suffix}`);
-    } catch (error) {
-      showToast(`Rule error: ${error.message}`, true);
-    }
-  };
+let saveChain = Promise.resolve();
 
-  if (immediate) void save();
-  else saveTimer = setTimeout(save, 450);
+function saveNow() {
+  saveChain = saveChain
+    .then(() => persistState())
+    .catch((error) => showToast(`Save failed: ${error.message}`, true));
+  return saveChain;
+}
+
+/** One undo entry per field editing session instead of one per focus. */
+let editingKey = null;
+
+function beginEdit(key) {
+  if (editingKey === key) return;
+  editingKey = key;
+  snapshotForHistory();
+}
+
+function endEdit() {
+  editingKey = null;
 }
 
 function snapshotForHistory() {
@@ -132,6 +147,71 @@ function snapshotForHistory() {
 function updateHistoryButtons() {
   elements.undoButton.disabled = undoStack.length === 0;
   elements.redoButton.disabled = redoStack.length === 0;
+}
+
+/**
+ * Keeps every open surface (popup iframe, options tab, floating button) in
+ * sync. Each write bumps `revision`; a state with a newer revision wins and is
+ * adopted, with focus restored so the caret does not jump.
+ */
+function rememberFocus() {
+  const active = document.activeElement;
+  if (!active) return null;
+  if (active === elements.profileName) {
+    return { kind: "profile-name", start: active.selectionStart, end: active.selectionEnd };
+  }
+  const row = active.closest?.(".header-row");
+  if (!row || !elements.headersList.contains(active)) return null;
+  const field = [".header-name", ".header-value", ".header-comment"].find((selector) => active.matches(selector));
+  if (!field) return null;
+  return {
+    kind: "header",
+    headerId: row.dataset.headerId,
+    field,
+    start: active.selectionStart,
+    end: active.selectionEnd
+  };
+}
+
+function restoreFocus(memory) {
+  if (!memory) return;
+  let target = null;
+  if (memory.kind === "profile-name") {
+    target = elements.profileName;
+  } else if (memory.kind === "header") {
+    const row = memory.headerId
+      ? elements.headersList.querySelector(`[data-header-id="${CSS.escape(memory.headerId)}"]`)
+      : null;
+    target = row?.querySelector(memory.field) || null;
+  }
+  if (!target) return;
+
+  target.focus();
+  if (typeof memory.start === "number" && typeof target.setSelectionRange === "function") {
+    try {
+      target.setSelectionRange(memory.start, Math.min(memory.end ?? memory.start, target.value.length));
+    } catch (error) {
+      // Non-text inputs do not expose a selection; focusing is enough.
+    }
+  }
+}
+
+function adoptRemoteState(incoming) {
+  const focus = rememberFocus();
+  state = normalizeState(incoming);
+  renderAll();
+  restoreFocus(focus);
+  showToast("Updated from another window");
+}
+
+function watchStorage() {
+  if (!isExtensionPage()) return;
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== "local" || !changes[STORAGE_KEY]) return;
+    const incoming = changes[STORAGE_KEY].newValue;
+    if (!incoming || (incoming.revision || 0) <= (state.revision || 0)) return;
+    adoptRemoteState(incoming);
+  });
 }
 
 function renderAll() {
@@ -173,7 +253,7 @@ function renderProfileRail() {
   });
 
   elements.activeProfileNumber.textContent = String(activeIndex + 1);
-  elements.profileName.value = activeProfile.name;
+  if (elements.profileName.value !== activeProfile.name) elements.profileName.value = activeProfile.name;
 }
 
 function renderDrawerProfileList(query = elements.profileSearchInput.value.trim().toLowerCase()) {
@@ -282,7 +362,7 @@ function addHeader() {
   renderHeaderSection();
   const input = elements.headersList.querySelector(`[data-header-id="${CSS.escape(header.id)}"] .header-name`);
   input?.focus();
-  scheduleSave();
+  saveNow();
 }
 
 function addProfile(sourceProfile = null) {
@@ -308,7 +388,7 @@ function addProfile(sourceProfile = null) {
   state.activeProfileId = newProfile.id;
   renderAll();
   elements.profileName.select();
-  scheduleSave();
+  saveNow();
 }
 
 function deleteActiveProfile() {
@@ -328,7 +408,7 @@ function deleteProfile(profileId) {
   state.profiles.splice(profileIndex, 1);
   if (deletingActive) state.activeProfileId = state.profiles[Math.min(profileIndex, state.profiles.length - 1)].id;
   renderAll();
-  scheduleSave({ immediate: true });
+  saveNow();
 }
 
 function moveProfile(profileId, direction) {
@@ -338,7 +418,7 @@ function moveProfile(profileId, direction) {
   snapshotForHistory();
   [state.profiles[index], state.profiles[nextIndex]] = [state.profiles[nextIndex], state.profiles[index]];
   renderAll();
-  scheduleSave();
+  saveNow();
   return true;
 }
 
@@ -350,7 +430,7 @@ function moveHeader(headerId, direction) {
   snapshotForHistory();
   [headers[index], headers[nextIndex]] = [headers[nextIndex], headers[index]];
   renderHeaderSection();
-  scheduleSave();
+  saveNow();
   return true;
 }
 
@@ -358,7 +438,7 @@ function sortProfiles() {
   snapshotForHistory();
   state.profiles.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
   renderAll();
-  scheduleSave();
+  saveNow();
   showToast("Profiles sorted by name");
 }
 
@@ -371,7 +451,7 @@ function toggleGlobalState() {
   state.globallyEnabled = !state.globallyEnabled;
   renderGlobalState();
   renderProfileRail();
-  scheduleSave({ immediate: true });
+  saveNow();
 }
 
 function exportConfiguration() {
@@ -390,7 +470,7 @@ function undo() {
   redoStack.push(clone(state));
   state = undoStack.pop();
   renderAll();
-  scheduleSave({ immediate: true });
+  saveNow();
 }
 
 function redo() {
@@ -398,7 +478,7 @@ function redo() {
   undoStack.push(clone(state));
   state = redoStack.pop();
   renderAll();
-  scheduleSave({ immediate: true });
+  saveNow();
 }
 
 function openDrawer() {
@@ -530,7 +610,7 @@ elements.profileRail.addEventListener("click", (event) => {
   snapshotForHistory();
   state.activeProfileId = button.dataset.profileId;
   renderAll();
-  scheduleSave({ immediate: true });
+  saveNow();
 });
 
 elements.profileRail.addEventListener("contextmenu", (event) => {
@@ -540,21 +620,23 @@ elements.profileRail.addEventListener("contextmenu", (event) => {
   openProfileContextMenu(button.dataset.profileId, event.clientX, event.clientY);
 });
 
-elements.profileName.addEventListener("focus", snapshotForHistory);
 elements.profileName.addEventListener("input", () => {
+  beginEdit("profile-name");
   getActiveProfile().name = elements.profileName.value;
   renderProfileRail();
-  scheduleSave();
+  saveNow();
 });
 
-elements.headersList.addEventListener("focusin", (event) => {
-  if (event.target.matches(".header-name, .header-value, .header-comment")) snapshotForHistory();
-});
+elements.profileName.addEventListener("focusout", endEdit);
+
+elements.headersList.addEventListener("focusout", endEdit);
 
 elements.headersList.addEventListener("input", (event) => {
   const row = event.target.closest(".header-row");
   const header = getActiveProfile().headers.find((item) => item.id === row?.dataset.headerId);
   if (!header) return;
+
+  beginEdit(`header:${header.id}:${event.target.className}`);
 
   if (event.target.matches(".header-name")) {
     header.name = event.target.value;
@@ -562,18 +644,19 @@ elements.headersList.addEventListener("input", (event) => {
   }
   if (event.target.matches(".header-value")) header.value = event.target.value;
   if (event.target.matches(".header-comment")) header.comment = event.target.value;
-  scheduleSave();
+  saveNow();
 });
 
 elements.headersList.addEventListener("change", (event) => {
   if (!event.target.matches(".header-enabled")) return;
+  endEdit();
   snapshotForHistory();
   const row = event.target.closest(".header-row");
   const header = getActiveProfile().headers.find((item) => item.id === row.dataset.headerId);
   if (!header) return;
   header.enabled = event.target.checked;
   renderProfileRail();
-  scheduleSave({ immediate: true });
+  saveNow();
 });
 
 elements.headersList.addEventListener("click", (event) => {
@@ -592,7 +675,7 @@ elements.headersList.addEventListener("click", (event) => {
   profile.headers = profile.headers.filter((header) => header.id !== row.dataset.headerId);
   renderHeaderSection();
   renderProfileRail();
-  scheduleSave();
+  saveNow();
 });
 
 elements.headersList.addEventListener("contextmenu", (event) => {
@@ -629,7 +712,7 @@ elements.headersList.addEventListener("dragend", () => {
   profile.headers.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
   elements.headersList.querySelector(".dragging")?.classList.remove("dragging");
   draggedHeaderId = null;
-  scheduleSave();
+  saveNow();
 });
 
 document.querySelector("#addHeaderButton").addEventListener("click", addHeader);
@@ -654,7 +737,7 @@ elements.drawerProfileList.addEventListener("click", (event) => {
     snapshotForHistory();
     state.activeProfileId = button.dataset.profileId;
     renderAll();
-    scheduleSave({ immediate: true });
+    saveNow();
   }
   closeDrawer();
 });
@@ -682,7 +765,7 @@ document.querySelector(".drawer-tools").addEventListener("click", (event) => {
     snapshotForHistory();
     state.settings.floatingTools = !state.settings.floatingTools;
     event.target.closest("button").querySelector("em").textContent = state.settings.floatingTools ? "On" : "Off";
-    scheduleSave();
+    saveNow();
     showToast(`Floating tools ${state.settings.floatingTools ? "enabled" : "disabled"}`);
   }
   if (action === "javascript") showToast("JavaScript blocking is not enabled because it requires a broad browser permission", true);
@@ -702,7 +785,7 @@ elements.profileContextMenu.addEventListener("click", (event) => {
     snapshotForHistory();
     profile.alwaysOn = !profile.alwaysOn;
     renderAll();
-    scheduleSave({ immediate: true });
+    saveNow();
   }
   if (action === "add") addProfile();
   if (action === "clone") addProfile(profile);
@@ -723,19 +806,19 @@ elements.headerContextMenu.addEventListener("click", (event) => {
     const index = getActiveProfile().headers.findIndex((item) => item.id === header.id);
     getActiveProfile().headers.splice(index + 1, 0, { ...clone(header), id: uid("header") });
     renderHeaderSection();
-    scheduleSave();
+    saveNow();
   }
   if (action === "clear") {
     snapshotForHistory();
     header.value = "";
     renderHeaderSection();
-    scheduleSave();
+    saveNow();
   }
   if (action === "comment") {
     snapshotForHistory();
     header.showComment = !header.showComment;
     renderHeaderSection();
-    scheduleSave();
+    saveNow();
   }
   if (action === "up") moveHeader(header.id, -1);
   if (action === "down") moveHeader(header.id, 1);
@@ -743,7 +826,7 @@ elements.headerContextMenu.addEventListener("click", (event) => {
     snapshotForHistory();
     header.operation = header.operation === "append" ? "set" : "append";
     renderHeaderSection();
-    scheduleSave({ immediate: true });
+    saveNow();
   }
 });
 
@@ -806,7 +889,7 @@ document.querySelector("#saveFiltersButton").addEventListener("click", (event) =
   getActiveProfile().filters = filterDraft.filter((filter) => filter.pattern.trim());
   elements.filterDialog.close();
   renderHeaderSection();
-  scheduleSave({ immediate: true });
+  saveNow();
 });
 
 elements.menuButton.addEventListener("click", () => {
@@ -836,7 +919,7 @@ elements.moreMenu.addEventListener("click", (event) => {
     state.settings.showComments = !state.settings.showComments;
     renderHeaderSection();
     renderMenuChecks();
-    scheduleSave();
+    saveNow();
   }
   if (action === "theme") showToast("Dark mode is active");
   if (action === "test") void showRuleTest();
@@ -848,7 +931,7 @@ elements.moreMenu.addEventListener("click", (event) => {
     state.settings.alwaysStayEnabled = !state.settings.alwaysStayEnabled;
     if (state.settings.alwaysStayEnabled) state.globallyEnabled = true;
     renderAll();
-    scheduleSave({ immediate: true });
+    saveNow();
   }
   if (action === "export") exportConfiguration();
   if (action === "import") elements.importInput.click();
@@ -856,9 +939,9 @@ elements.moreMenu.addEventListener("click", (event) => {
   if (action === "delete") deleteActiveProfile();
   if (action === "reset") {
     snapshotForHistory();
-    state = clone(DEFAULT_STATE);
+    state = normalizeState(DEFAULT_STATE);
     renderAll();
-    scheduleSave({ immediate: true });
+    saveNow();
     showToast("Configuration reset");
   }
 });
@@ -883,7 +966,7 @@ document.querySelector("#saveHeaderEditorButton").addEventListener("click", (eve
   header.showComment = header.showComment || Boolean(header.comment);
   elements.headerEditorDialog.close();
   renderHeaderSection();
-  scheduleSave({ immediate: true });
+  saveNow();
 });
 
 document.querySelector(".rail-file").addEventListener("click", () => elements.importInput.click());
@@ -900,7 +983,7 @@ elements.importInput.addEventListener("change", async () => {
     snapshotForHistory();
     state = imported;
     renderAll();
-    scheduleSave({ immediate: true });
+    saveNow();
     showToast("Configuration imported");
   } catch (error) {
     showToast(`Import failed: ${error.message}`, true);
@@ -928,11 +1011,12 @@ window.addEventListener("keydown", (event) => {
 loadState()
   .then((loadedState) => {
     state = loadedState;
+    watchStorage();
     renderAll();
     if (!isExtensionPage()) showToast("Preview mode · load as a Chrome extension to apply headers");
   })
   .catch((error) => {
-    state = clone(DEFAULT_STATE);
+    state = normalizeState(DEFAULT_STATE);
     renderAll();
     showToast(`Using default configuration: ${error.message}`, true);
   });

@@ -3,7 +3,7 @@
   "name": "Header Profiles",
   "version": "1.0.0",
   "description": "Create switchable profiles that modify request headers with optional URL filters.",
-  "minimum_chrome_version": "101",
+  "minimum_chrome_version": "102",
   "permissions": [
     "declarativeNetRequest",
     "storage"
@@ -16,8 +16,13 @@
   },
   "content_scripts": [
     {
-      "matches": ["http://*/*", "https://*/*"],
-      "js": ["floating-tools.js"],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "floating-tools.js"
+      ],
       "run_at": "document_idle"
     }
   ],
