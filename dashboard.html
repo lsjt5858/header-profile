@@ -66,6 +66,7 @@
             <div id="moreMenu" class="more-menu" role="menu" hidden>
               <button type="button" role="menuitem" data-menu-action="show-comments">☑ Show comments</button>
               <button type="button" role="menuitem" data-menu-action="test">⚗ Test my headers</button>
+              <button type="button" role="menuitem" data-menu-action="reload">⟳ Reload page</button>
               <button type="button" role="menuitem" data-menu-action="shortcuts">⌨ Keyboard shortcuts</button>
               <hr>
               <button type="button" role="menuitemcheckbox" data-menu-action="always-enabled">□ Always stay enabled</button>
@@ -159,6 +160,7 @@
       <button type="button" role="menuitem" data-header-action="up">↑ Move up</button>
       <hr>
       <button type="button" role="menuitemcheckbox" data-header-action="append">□ Append instead of override</button>
+      <button type="button" role="menuitemcheckbox" data-header-action="remove">⊖ Remove instead of override</button>
     </div>
 
     <dialog id="filterDialog" class="modal">
@@ -217,7 +219,7 @@
         <label>Header name<input id="editorHeaderName" spellcheck="false"></label>
         <label>Header value<textarea id="editorHeaderValue" rows="5" spellcheck="false"></textarea></label>
         <label>Comment<input id="editorHeaderComment" placeholder="Optional note"></label>
-        <label>Operation<select id="editorHeaderOperation"><option value="set">Override existing value</option><option value="append">Append to existing value</option></select></label>
+        <label>Operation<select id="editorHeaderOperation"><option value="set">Override existing value</option><option value="append">Append to existing value</option><option value="remove">Remove the header</option></select></label>
         <p id="editorOperationHelp" class="operation-help"></p>
         <div class="modal-footer">
           <button class="secondary-button" value="cancel">Cancel</button>
@@ -257,7 +259,7 @@
       </form>
     </dialog>
 
-    <input id="importInput" type="file" accept="application/json,.json" hidden>
+    <input id="importInput" type="file" accept="application/json,.json,text/plain,.txt,.sh,text/x-shellscript" hidden>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
     <template id="headerRowTemplate">

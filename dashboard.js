@@ -10,9 +10,13 @@ const {
   canAppendHeader,
   compile,
   normalizeState,
+  parseImport,
+  previewForUrl,
   uid,
   validateFilter
 } = HeaderRuleCompiler;
+
+const VIEW = new URLSearchParams(location.search).get("view");
 
 const elements = {
   topbar: document.querySelector(".topbar"),
@@ -58,6 +62,8 @@ let undoStack = [];
 let redoStack = [];
 let toastTimer;
 let draggedHeaderId = null;
+let dragCommitted = false;
+let targetTabId = null;
 let filterDraft = [];
 let contextProfileId = null;
 let contextHeaderId = null;
@@ -418,16 +424,23 @@ function renderHeaderSection() {
     const name = row.querySelector(".header-name");
     const value = row.querySelector(".header-value");
     const comment = row.querySelector(".header-comment");
+    const removing = header.operation === "remove";
+
     enabled.checked = header.enabled;
     name.value = header.name;
     name.maxLength = LIMITS.nameLength;
-    value.value = header.value;
+    value.value = removing ? "" : header.value;
     value.maxLength = LIMITS.valueLength;
+    value.disabled = removing;
+    value.placeholder = removing ? "Header will be removed" : "Header value";
     comment.value = header.comment;
     comment.maxLength = LIMITS.commentLength;
     row.classList.toggle("has-comment", state.settings.showComments || header.showComment);
     row.classList.toggle("append-operation", header.operation === "append");
-    value.title = header.operation === "append" ? "Append operation" : "Override operation";
+    row.classList.toggle("remove-operation", removing);
+    value.title = removing
+      ? "Remove operation: Chrome deletes this header"
+      : header.operation === "append" ? "Append operation" : "Override operation";
     name.classList.toggle("invalid", Boolean(header.name) && !HEADER_NAME_PATTERN.test(header.name));
 
     elements.headersList.append(row);
@@ -765,7 +778,9 @@ function openHeaderContextMenu(headerId, x, y) {
   const index = getActiveProfile().headers.findIndex((item) => item.id === headerId);
   const commentButton = elements.headerContextMenu.querySelector('[data-header-action="comment"]');
   const appendButton = elements.headerContextMenu.querySelector('[data-header-action="append"]');
+  const removeButton = elements.headerContextMenu.querySelector('[data-header-action="remove"]');
   const onlyButton = elements.headerContextMenu.querySelector('[data-header-action="only"]');
+  removeButton.textContent = `${header.operation === "remove" ? "☑" : "□"} Remove instead of override`;
   const name = header.name.trim().toLowerCase();
   const sameName = name
     ? getActiveProfile().headers.filter((item) => item.id !== header.id && item.name.trim().toLowerCase() === name)
@@ -791,26 +806,186 @@ function showFeatureDialog(title, content) {
   elements.featureDialog.showModal();
 }
 
-async function showRuleTest() {
-  const pre = document.createElement("pre");
-  if (isExtensionPage()) {
-    const response = await chrome.runtime.sendMessage({ type: "GET_APPLIED_RULES" });
-    pre.textContent = response?.ok
-      ? JSON.stringify(response.rules, null, 2)
-      : `Unable to read applied rules: ${response?.error || "Unknown error"}`;
-  } else {
-    const appliedProfiles = state.profiles.filter((profile) => profile.id === state.activeProfileId || profile.alwaysOn);
-    pre.textContent = JSON.stringify({
-      preview: true,
-      globallyEnabled: state.globallyEnabled,
-      profiles: appliedProfiles.map((profile) => ({
-        name: profile.name,
-        filters: profile.filters.filter((filter) => filter.enabled),
-        headers: profile.headers.filter((header) => header.enabled && header.name)
-      }))
-    }, null, 2);
+function isReloadableTab(tab) {
+  return Boolean(tab?.id) && /^https?:/i.test(tab.url || "");
+}
+
+/** The popup knows which tab it was opened from; remember it for later reloads. */
+async function rememberTargetTab() {
+  if (!isExtensionPage() || VIEW !== "popup") return;
+  try {
+    const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!isReloadableTab(active)) return;
+    targetTabId = active.id;
+    await chrome.storage.session.set({ headerProfilesTargetTab: active.id });
+  } catch (error) {
+    // Tabs API unavailable (preview mode or restricted window); ignore.
   }
-  showFeatureDialog("Test my headers", pre);
+}
+
+async function resolveTargetTab() {
+  if (!isExtensionPage()) return null;
+
+  const candidates = [];
+  if (Number.isFinite(targetTabId)) candidates.push(targetTabId);
+
+  try {
+    const stored = await chrome.storage.session.get("headerProfilesTargetTab");
+    if (Number.isFinite(stored.headerProfilesTargetTab)) candidates.push(stored.headerProfilesTargetTab);
+  } catch (error) {
+    // Session storage may be unavailable on very old builds.
+  }
+
+  for (const id of candidates) {
+    try {
+      const tab = await chrome.tabs.get(id);
+      if (isReloadableTab(tab)) return tab;
+    } catch (error) {
+      // The tab was closed; fall through to the active tab.
+    }
+  }
+
+  try {
+    const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (isReloadableTab(active)) return active;
+
+    const tabs = (await chrome.tabs.query({ currentWindow: true })).filter(isReloadableTab);
+    tabs.sort((left, right) => (right.lastAccessed || 0) - (left.lastAccessed || 0));
+    return tabs[0] || null;
+  } catch (error) {
+    return null;
+  }
+}
+
+async function reloadTargetTab() {
+  const tab = await resolveTargetTab();
+  if (!tab) {
+    showToast("No http(s) page to reload — open one first", true);
+    return;
+  }
+
+  try {
+    await chrome.tabs.reload(tab.id);
+    let host = tab.url;
+    try {
+      host = new URL(tab.url).host;
+    } catch (error) {
+      // Keep the raw URL when it cannot be parsed.
+    }
+    showToast(`Reloaded ${host}`);
+  } catch (error) {
+    showToast(`Reload failed: ${error.message}`, true);
+  }
+}
+
+function renderUrlPreview(url, output) {
+  output.replaceChildren();
+
+  if (!url) {
+    output.textContent = "Enter a URL to see which headers would be sent.";
+    return;
+  }
+
+  const preview = previewForUrl(state, url);
+  const summary = document.createElement("p");
+  summary.className = "feature-intro";
+  summary.textContent = preview.globallyEnabled
+    ? `${preview.rules.length} of ${preview.totalRules} compiled rule(s) match this URL.`
+    : "All rules are paused, so this request would not be modified.";
+  output.append(summary);
+
+  if (preview.headers.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "feature-intro";
+    empty.textContent = preview.globallyEnabled
+      ? "No enabled header row would be sent for this URL."
+      : "Enable the extension to apply headers.";
+    output.append(empty);
+    return;
+  }
+
+  const table = document.createElement("table");
+  table.className = "preview-table";
+  const head = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  for (const label of ["Header", "Operation", "Value"]) {
+    const cell = document.createElement("th");
+    cell.textContent = label;
+    headRow.append(cell);
+  }
+  head.append(headRow);
+
+  const body = document.createElement("tbody");
+  for (const header of preview.headers) {
+    const row = document.createElement("tr");
+    const name = document.createElement("td");
+    name.textContent = header.header;
+    const operation = document.createElement("td");
+    operation.textContent = header.operation;
+    const value = document.createElement("td");
+    value.textContent = header.operation === "remove" ? "—" : header.value;
+    row.append(name, operation, value);
+    body.append(row);
+  }
+  table.append(head, body);
+  output.append(table);
+
+  const details = document.createElement("details");
+  const label = document.createElement("summary");
+  label.textContent = `Matched rules (${preview.rules.length})`;
+  const raw = document.createElement("pre");
+  raw.textContent = JSON.stringify(preview.rules, null, 2);
+  details.append(label, raw);
+  output.append(details);
+
+  if (preview.warnings.length > 0) {
+    const note = document.createElement("p");
+    note.className = "feature-intro";
+    note.textContent = `${preview.warnings.length} configuration issue(s) still apply — see the banner for details.`;
+    output.append(note);
+  }
+}
+
+async function showRuleTest() {
+  const container = document.createElement("div");
+  container.className = "test-panel";
+
+  const field = document.createElement("label");
+  field.className = "test-url-label";
+  field.textContent = "URL to check";
+  const input = document.createElement("input");
+  input.type = "url";
+  input.className = "test-url-input";
+  input.placeholder = "https://bytehouse.bytedance.net/console";
+  input.spellcheck = false;
+
+  const target = await resolveTargetTab();
+  input.value = target?.url || "https://bytehouse.bytedance.net/";
+  field.append(input);
+
+  const actions = document.createElement("div");
+  actions.className = "test-actions";
+  const check = document.createElement("button");
+  check.type = "button";
+  check.className = "primary-button";
+  check.textContent = "Check";
+  actions.append(check);
+
+  const output = document.createElement("div");
+  output.className = "test-output";
+
+  const run = () => renderUrlPreview(input.value.trim(), output);
+  check.addEventListener("click", run);
+  input.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    run();
+  });
+
+  container.append(field, actions, output);
+  showFeatureDialog("Test my headers", container);
+  run();
+  setTimeout(() => input.focus(), 50);
 }
 
 function showShortcuts() {
@@ -821,15 +996,25 @@ function showShortcuts() {
 
 function updateEditorOperationHelp() {
   const name = document.querySelector("#editorHeaderName").value;
-  const appendOption = document.querySelector('#editorHeaderOperation option[value="append"]');
+  const select = document.querySelector("#editorHeaderOperation");
+  const appendOption = select.querySelector('option[value="append"]');
   const allowed = canAppendHeader(name);
   appendOption.disabled = !allowed;
-  document.querySelector("#editorOperationHelp").textContent = allowed
-    ? "Chrome supports append for this header."
-    : "Append is unavailable for this header; Chrome only permits it for a limited allowlist.";
-  if (!allowed && document.querySelector("#editorHeaderOperation").value === "append") {
-    document.querySelector("#editorHeaderOperation").value = "set";
+
+  let help;
+  if (select.value === "remove") {
+    help = "Chrome deletes this header from matching requests; the value is ignored.";
+  } else if (select.value === "append") {
+    help = "Chrome appends this value to the existing header.";
+  } else if (allowed) {
+    help = "Override replaces the value. Append is also available for this header.";
+  } else {
+    help = "Append is unavailable for this header; Chrome only permits it for a limited allowlist.";
   }
+  document.querySelector("#editorOperationHelp").textContent = help;
+  document.querySelector("#editorHeaderValue").disabled = select.value === "remove";
+
+  if (!allowed && select.value === "append") select.value = "set";
 }
 
 function openHeaderEditor(headerId) {
@@ -935,12 +1120,24 @@ elements.headersList.addEventListener("contextmenu", (event) => {
   openHeaderContextMenu(row.dataset.headerId, event.clientX, event.clientY);
 });
 
+elements.headersList.addEventListener("pointerdown", (event) => {
+  const row = event.target.closest(".header-row");
+  if (!row) return;
+  // Dragging from an input must select text, not move the row.
+  row.draggable = !event.target.closest("input, textarea");
+});
+
 elements.headersList.addEventListener("dragstart", (event) => {
   const row = event.target.closest(".header-row");
   if (!row) return;
   draggedHeaderId = row.dataset.headerId;
+  dragCommitted = false;
   row.classList.add("dragging");
   event.dataTransfer.effectAllowed = "move";
+});
+
+elements.headersList.addEventListener("drop", () => {
+  dragCommitted = true;
 });
 
 elements.headersList.addEventListener("dragover", (event) => {
@@ -956,12 +1153,26 @@ elements.headersList.addEventListener("dragover", (event) => {
 
 elements.headersList.addEventListener("dragend", () => {
   if (!draggedHeaderId) return;
-  snapshotForHistory();
+
+  draggedHeaderId = null;
+  elements.headersList.querySelector(".dragging")?.classList.remove("dragging");
+
+  // An aborted drag (Esc, drop outside) must not commit the preview order.
+  if (!dragCommitted) {
+    dragCommitted = false;
+    renderHeaderSection();
+    applyRowIssues();
+    return;
+  }
+  dragCommitted = false;
+
   const order = [...elements.headersList.querySelectorAll(".header-row")].map((row) => row.dataset.headerId);
   const profile = getActiveProfile();
-  profile.headers.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
-  elements.headersList.querySelector(".dragging")?.classList.remove("dragging");
-  draggedHeaderId = null;
+  const sorted = [...profile.headers].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+  if (sorted.every((header, index) => header.id === profile.headers[index]?.id)) return;
+
+  snapshotForHistory();
+  profile.headers = sorted;
   saveNow();
 });
 
@@ -1084,7 +1295,13 @@ elements.headerContextMenu.addEventListener("click", (event) => {
   if (action === "append") {
     snapshotForHistory();
     header.operation = header.operation === "append" ? "set" : "append";
-    renderHeaderSection();
+    renderAll();
+    saveNow();
+  }
+  if (action === "remove") {
+    snapshotForHistory();
+    header.operation = header.operation === "remove" ? "set" : "remove";
+    renderAll();
     saveNow();
   }
 });
@@ -1210,6 +1427,7 @@ elements.moreMenu.addEventListener("click", (event) => {
     saveNow();
   }
   if (action === "test") void showRuleTest();
+  if (action === "reload") void reloadTargetTab();
   if (action === "shortcuts") showShortcuts();
   if (action === "always-enabled") {
     snapshotForHistory();
@@ -1227,13 +1445,18 @@ elements.moreMenu.addEventListener("click", (event) => {
 });
 
 document.querySelector("#editorHeaderName").addEventListener("input", updateEditorOperationHelp);
+document.querySelector("#editorHeaderOperation").addEventListener("change", updateEditorOperationHelp);
 
 document.querySelector("#saveHeaderEditorButton").addEventListener("click", (event) => {
   event.preventDefault();
   const header = getHeader(editingHeaderId);
   if (!header) return;
   const name = document.querySelector("#editorHeaderName").value.trim();
-  if (name && !HEADER_NAME_PATTERN.test(name)) {
+  if (!name) {
+    showToast("Header name is required", true);
+    return;
+  }
+  if (!HEADER_NAME_PATTERN.test(name)) {
     showToast("Invalid header name", true);
     return;
   }
@@ -1242,7 +1465,9 @@ document.querySelector("#saveHeaderEditorButton").addEventListener("click", (eve
   header.value = document.querySelector("#editorHeaderValue").value;
   header.comment = document.querySelector("#editorHeaderComment").value;
   const operation = document.querySelector("#editorHeaderOperation").value;
-  header.operation = operation === "append" && canAppendHeader(name) ? "append" : "set";
+  header.operation = operation === "remove"
+    ? "remove"
+    : operation === "append" && canAppendHeader(name) ? "append" : "set";
   header.showComment = header.showComment || Boolean(header.comment);
   elements.headerEditorDialog.close();
   renderHeaderSection();
@@ -1258,10 +1483,21 @@ elements.importInput.addEventListener("change", async () => {
   if (!file) return;
 
   try {
-    const imported = normalizeState(JSON.parse(await file.text()));
+    const { state: imported, source, skippedFilters } = parseImport(await file.text());
+    const sourceLabel = source === "modheader"
+      ? "a ModHeader export"
+      : source === "curl"
+        ? "a curl command"
+        : "a Header Profiles export";
+
+    const notes = [`Detected ${sourceLabel}. This replaces the current ${state.profiles.length} profile(s).`];
+    if (!imported.globallyEnabled) notes.push("The import starts paused.");
+    if (skippedFilters > 0) notes.push(`${skippedFilters} regex filter(s) cannot be expressed as Chrome URL filters and were skipped.`);
+    notes.push("A backup is saved first.");
+
     const confirmed = await askConfirm({
       title: `Import ${imported.profiles.length} profile(s)?`,
-      body: `This replaces the current ${state.profiles.length} profile(s). A backup is saved first.`,
+      body: notes.join(" "),
       accept: "Import",
       danger: false
     });
@@ -1272,11 +1508,12 @@ elements.importInput.addEventListener("change", async () => {
     state = imported;
     renderAll();
     saveNow();
-    showToast("Configuration imported");
+    showToast(`Imported ${imported.profiles.length} profile(s) from ${sourceLabel}`);
   } catch (error) {
     showToast(`Import failed: ${error.message}`, true);
   }
 });
+
 
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
@@ -1300,6 +1537,7 @@ loadState()
   .then((loadedState) => {
     state = loadedState;
     watchStorage();
+    void rememberTargetTab();
     renderAll();
     if (!isExtensionPage()) {
       showToast("Preview mode · load as a Chrome extension to apply headers");

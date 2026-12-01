@@ -25,8 +25,10 @@ The demo profile (`x-tt-env`) is pre-scoped to `||bytehouse` instead of `<all_ur
 - Check/uncheck a row to include or exclude it.
 - **Filter** limits the active profile to Chrome URL filters such as `||example.com`; filters are OR-ed.
 - Numbered circles on the left switch profiles. Right-click a profile for always-on/clone/delete/move.
-- A header row's kebab menu offers expand, duplicate, clear, comment, move, append, and **“Keep only this value”**.
-- **Test my headers** shows the rules Chrome actually holds plus every configuration issue.
+- A header row's kebab menu offers expand, duplicate, clear, comment, move, append, **remove**, and **“Keep only this value”**.
+- **Remove instead of override** deletes a header Chrome (or the site) would send; the value field is ignored for those rows.
+- **Test my headers** asks for a URL and shows exactly which headers would be sent (with the matching rules), plus every configuration issue.
+- **Reload page** (overflow menu) refreshes the tab you opened the popup from, so changes apply without hunting for the tab.
 - After changing rules, refresh the destination tab so requests pick up the new headers.
 
 ### Same-name rows
@@ -36,6 +38,16 @@ Chrome can only send one value per header name (`append` is limited to an allowl
 ### Bad rows never take everything down
 
 Rows are validated before compilation. An invalid name, a protected header (`content-length`), or a value containing CR/LF is skipped and reported inline, while the rest of the configuration keeps working. If Chrome still rejects a batch, the service worker bisects it, keeps the valid rules and lists the rejected ones in the banner.
+
+### Importing
+
+**Import** (sidebar file icon or menu → Import profile) accepts:
+
+- this extension's own export (JSON);
+- a **ModHeader** export: profiles, header rows and `urlFilter` filters are mapped; ModHeader regex filters cannot be expressed as Chrome URL filters, so they are counted and skipped;
+- a **curl** command: every `-H/--header` becomes a header row.
+
+Imports always start paused, and the current configuration is backed up first.
 
 ### Backups
 

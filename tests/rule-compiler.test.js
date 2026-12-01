@@ -9,7 +9,10 @@ const {
   compileRules,
   normalizeState,
   validateHeader,
-  validateFilter
+  validateFilter,
+  matchesUrl,
+  previewForUrl,
+  parseImport
 } = globalThis.HeaderRuleCompiler;
 
 function stateClone() {
@@ -209,4 +212,127 @@ test("a single profile is enough and cannot be removed by normalization", () => 
   const state = normalizeState({ profiles: [{ name: "solo", headers: [] }] });
   assert.equal(state.profiles.length, 1);
   assert.equal(state.activeProfileId, state.profiles[0].id);
+});
+
+test("remove rows delete the header and ignore the value", () => {
+  const state = stateClone();
+  state.globallyEnabled = true;
+  activeProfile(state).headers = [
+    { id: "a", name: "x-tt-env", value: "unused", enabled: true, operation: "remove" }
+  ];
+
+  const { rules } = compile(state);
+  assert.deepEqual(rules[0].action.requestHeaders, [
+    { header: "x-tt-env", operation: "remove" }
+  ]);
+
+  // A CR/LF value cannot leak into a remove rule.
+  const withControl = stateClone();
+  withControl.globallyEnabled = true;
+  activeProfile(withControl).headers = [
+    { id: "a", name: "x-tt-env", value: "a\nb", enabled: true, operation: "remove" }
+  ];
+  assert.equal(compile(withControl).rules.length, 1);
+});
+
+test("a later remove row wins over an earlier set row", () => {
+  const state = stateClone();
+  state.globallyEnabled = true;
+  activeProfile(state).headers = [
+    { id: "a", name: "x-debug", value: "1", enabled: true },
+    { id: "b", name: "x-debug", value: "", enabled: true, operation: "remove" }
+  ];
+
+  const { rules, warnings } = compile(state);
+  assert.deepEqual(rules[0].action.requestHeaders, [{ header: "x-debug", operation: "remove" }]);
+  assert.ok(warnings.some((entry) => entry.code === "shadowed"));
+});
+
+test("urlFilter matching follows Chrome's anchors closely enough for previews", () => {
+  assert.equal(matchesUrl("https://example.com/x", "||example.com"), true);
+  assert.equal(matchesUrl("https://www.example.com/x", "||example.com"), true);
+  assert.equal(matchesUrl("https://notexample.com/x", "||example.com"), false);
+
+  assert.equal(matchesUrl("https://api.example.com/v1", "|https://api.example.com/"), true);
+  assert.equal(matchesUrl("http://api.example.com/v1", "|https://api.example.com/"), false);
+
+  assert.equal(matchesUrl("https://example.com/a/b", "*/a/*"), true);
+  assert.equal(matchesUrl("https://example.com", "||example.com^"), true);
+  assert.equal(matchesUrl("https://example.com/path", "||example.com^"), true);
+  assert.equal(matchesUrl("https://example.com.evil.test/", "||example.com^"), false);
+});
+
+test("previewForUrl reports the headers that would be sent, highest priority first", () => {
+  const state = stateClone();
+  state.globallyEnabled = true;
+  state.profiles[0].alwaysOn = true;
+  state.profiles[0].headers = [
+    { id: "always", name: "x-shared", value: "from-always-on", enabled: true },
+    { id: "only-always", name: "x-always", value: "1", enabled: true }
+  ];
+  state.profiles[0].filters = [];
+  activeProfile(state).headers = [
+    { id: "active", name: "x-shared", value: "from-active", enabled: true },
+    { id: "gone", name: "x-remove-me", value: "", enabled: true, operation: "remove" }
+  ];
+
+  const preview = previewForUrl(state, "https://bytehouse.bytedance.net/console");
+  const byName = Object.fromEntries(preview.headers.map((header) => [header.header, header.value || ""]));
+  assert.equal(byName["x-shared"], "from-active");
+  assert.equal(byName["x-always"], "1");
+  assert.ok(preview.headers.some((header) => header.header === "x-remove-me" && header.operation === "remove"));
+  assert.equal(preview.rules.length, 2);
+
+  const paused = stateClone();
+  assert.equal(previewForUrl(paused, "https://bytehouse.bytedance.net").rules.length, 0);
+});
+
+test("parseImport accepts our own export", () => {
+  const result = parseImport(JSON.stringify(DEFAULT_STATE));
+  assert.equal(result.source, "header-profiles");
+  assert.equal(result.skippedFilters, 0);
+  assert.equal(result.state.profiles.length, DEFAULT_STATE.profiles.length);
+});
+
+test("parseImport maps a ModHeader export and counts regex filters it cannot express", () => {
+  const modheader = {
+    version: 2,
+    profiles: [{
+      title: "MH profile",
+      headers: [
+        { name: "x-tt-env", value: "ppe_bytehouse", enabled: true },
+        { name: "accept-language", value: "zh-CN", enabled: true, appendMode: true },
+        { name: "x-off", value: "0", enabled: false }
+      ],
+      filters: [{ urlRegex: ".*bytehouse.*" }, { urlFilter: "||example.test" }]
+    }]
+  };
+
+  const result = parseImport(JSON.stringify(modheader));
+  assert.equal(result.source, "modheader");
+  assert.equal(result.skippedFilters, 1);
+  assert.equal(result.state.globallyEnabled, false, "imports start paused");
+  assert.equal(result.state.profiles.length, 1);
+
+  const profile = result.state.profiles[0];
+  assert.equal(profile.name, "MH profile");
+  assert.equal(profile.headers.length, 3);
+  assert.equal(profile.headers[1].operation, "append");
+  assert.deepEqual(profile.filters.map((filter) => filter.pattern), ["||example.test"]);
+});
+
+test("parseImport accepts curl commands", () => {
+  const result = parseImport("curl 'https://bytehouse.bytedance.net/' -H 'x-tt-env: ppe_bytehouse' -H \"accept-language: zh-CN\"");
+  assert.equal(result.source, "curl");
+  assert.equal(result.state.globallyEnabled, false);
+  assert.deepEqual(
+    result.state.profiles[0].headers.map((header) => `${header.name}=${header.value}`),
+    ["x-tt-env=ppe_bytehouse", "accept-language=zh-CN"]
+  );
+});
+
+test("parseImport rejects empty and unknown input", () => {
+  assert.throws(() => parseImport(""), /empty/i);
+  assert.throws(() => parseImport("{\"hello\":1}"), /No profiles/i);
+  assert.throws(() => parseImport("curl https://example.com"), /header/i);
 });

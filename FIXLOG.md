@@ -178,6 +178,47 @@ npm run smoke → smoke passed
 
 ---
 
+## 8. P1 第一批（工作区改动，未提交，等待点头）
+
+> 按新约定：本轮改动**只留在工作区**，没有 `git commit` / `git push`。
+
+**8.1 `remove` 操作（P1 #9）**
+- 规则：`operation: "remove"` 直接下发 `{header, operation:"remove"}`（不带 value）；对该行不再校验 value，换行/控制字符也不会污染规则。
+- 交互：行内 value 置灰并删除线、编辑器下拉新增 “Remove the header”、右键菜单新增 `⊖ Remove instead of override` 开关；`remove` 与同名的 set 行并存时仍是“后者生效”，并给出 shadowed 警告。
+- 改动：`rule-compiler.js`、`dashboard.js`、`dashboard.html`、`styles.css`。
+
+**8.2 一键刷新目标标签页（P1 #8）**
+- popup 打开时记住来源 tab（`?view=popup` + `chrome.storage.session`），options 页也能复用；关闭后自动回退到当前窗口最近访问的 http(s) 标签页。
+- 菜单新增 `⟳ Reload page`，成功后 toast 出域名。
+- 改动：`dashboard.js`、`dashboard.html`。
+
+**8.3 Test 面板：输入 URL → 命中结果（P1 #14）**
+- 新增 `urlFilterToRegExp` / `matchesUrl` / `previewForUrl`：按 Chrome urlFilter 语义做近似匹配（`||` 域名锚、`|` 首尾锚、`*`、`^`），按优先级算出“最终会发出的 header 列表”。
+- 面板显示：命中规则数 / 最终 header 表（含 remove）/ 原始命中规则 JSON / 仍存在的配置问题数；暂停时明确提示不会修改。
+- 改动：`rule-compiler.js`、`dashboard.js`、`styles.css`。
+
+**8.4 导入 ModHeader / curl（P1 #13）**
+- 新增 `parseImport()`：自动识别本扩展导出、ModHeader 导出、curl 命令；ModHeader 的 `urlRegex` 无法映射为 DNR urlFilter，会统计并跳过并提示数量。
+- 导入一律以暂停状态落地，且先备份当前配置。
+- 改动：`rule-compiler.js`、`dashboard.js`、`dashboard.html`。
+
+**8.5 顺手修的交互 bug**
+- 拖拽：从输入框按下不再触发整行拖拽（保住划词）；拖拽被取消（Esc/拖到空白）时回滚 DOM 顺序，不再“取消也算排序”。
+- 编辑器：空 header 名不再能保存（之前能存进去但编译时被跳过）。
+- 测试：`tests/rule-compiler.test.js` 增加 8 条（remove、优先级预览、urlFilter 匹配、三种导入格式）。
+
+**验证**
+```
+npm run check → check passed · 4 scripts · 2 test file(s)
+npm test      → 24 passed（20 compiler + 4 service worker）
+npm run smoke → smoke passed
+```
+另用无头 Chrome 注入“同名 set + remove”状态确认：`header-row remove-operation`、`shadowed` 行、编辑器 `remove` 选项、`Reload page` 菜单项均正确渲染。
+
+**仍未做（下一批）**：按 host 自动切 profile、按 tab 生效、排除域名/方法/资源类型、正式迁移注册表、Playwright E2E、i18n、权限最小化。
+
+---
+
 ## P0 对照表与最终验证
 
 | P0 | 状态 | 落地位置 |
@@ -198,7 +239,7 @@ npm run smoke → smoke passed
 - `npm run smoke` → smoke passed（无头 Chrome 渲染 dashboard.html）
 - `npm run package` → `dist/header-profiles-1.1.0.zip`（33.0 KiB）
 
-**仍待处理（P1/P2，见评审清单）**：按 tab 生效、按域名自动切 profile、导入 ModHeader/curl、响应头、值遮罩/变量、i18n、`chrome.commands` 快捷键、权限最小化（`optional_host_permissions` + 动态注册 content script）、E2E 主流程。
+**仍待处理（P1/P2，见评审清单）**：按 tab 生效、按域名自动切 profile、排除域名/方法/资源类型、响应头、值遮罩/变量、正式迁移注册表、i18n、`chrome.commands` 快捷键、权限最小化（`optional_host_permissions` + 动态注册 content script）、Playwright E2E。
 
 **提交记录（`git log --oneline`）**
 

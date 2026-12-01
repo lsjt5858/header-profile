@@ -158,7 +158,7 @@
       name: String(header?.name ?? "").slice(0, LIMITS.nameLength),
       value: String(header?.value ?? "").slice(0, LIMITS.valueLength),
       enabled: header?.enabled !== false,
-      operation: header?.operation === "append" ? "append" : "set",
+      operation: header?.operation === "remove" ? "remove" : header?.operation === "append" ? "append" : "set",
       comment: String(header?.comment ?? "").slice(0, LIMITS.commentLength),
       showComment: header?.showComment === true
     };
@@ -250,8 +250,12 @@
     if (PROTECTED_REQUEST_HEADERS.has(name.toLowerCase())) {
       issues.push(issue("protected-header", "error", `Chrome refuses to modify "${name}"; this row is skipped.`));
     }
-    if (RISKY_REQUEST_HEADERS.has(name.toLowerCase())) {
+    const removing = header?.operation === "remove";
+    if (!removing && RISKY_REQUEST_HEADERS.has(name.toLowerCase())) {
       issues.push(issue("risky-header", "warning", `Overriding "${name}" usually breaks the request; double-check this row.`));
+    }
+    if (removing) {
+      return { ok: issues.length === 0, issues, name, value };
     }
     if (/[\u0000-\u0008\u000a-\u001f\u007f]/.test(value)) {
       issues.push(issue("invalid-value", "error", "The value contains control characters (newlines, tabs escapes) that Chrome rejects."));
@@ -313,10 +317,13 @@
       const key = check.name.toLowerCase();
       const previous = byName.get(key);
       if (previous) {
+        const winner = header.operation === "remove"
+          ? `removes "${check.name}"`
+          : `sets "${check.name}" to "${check.value}"`;
         warnings.push(issue(
           "shadowed",
           "warning",
-          `"${check.name}" is overridden by a later row ("${check.value}"), so "${previous.header.value}" never reaches the request.`,
+          `A later row ${winner}, so "${previous.header.value}" never reaches the request.`,
           { profileId: profile.id, headerId: previous.source.id, winnerHeaderId: header.id }
         ));
       }
@@ -334,16 +341,16 @@
       byName.set(key, {
         header: check,
         source: header,
-        operation: appendable ? "append" : "set"
+        operation: header.operation === "remove" ? "remove" : appendable ? "append" : "set"
       });
     }
 
     return {
-      requestHeaders: [...byName.values()].map(({ header, operation }) => ({
-        header: header.name,
-        operation,
-        value: header.value
-      })),
+      requestHeaders: [...byName.values()].map(({ header, operation }) => (
+        operation === "remove"
+          ? { header: header.name, operation }
+          : { header: header.name, operation, value: header.value }
+      )),
       warnings
     };
   }
@@ -438,6 +445,201 @@
     return compile(state).rules;
   }
 
+  const filterCache = new Map();
+
+  /**
+   * Translates a declarativeNetRequest urlFilter into a RegExp good enough for
+   * a local preview. Chrome remains the source of truth; this only powers the
+   * "test my headers" panel so users can see what should match.
+   */
+  function urlFilterToRegExp(pattern) {
+    const source = String(pattern ?? "").trim();
+    if (filterCache.has(source)) return filterCache.get(source);
+
+    let body = source;
+    let prefix = "";
+    let suffix = "";
+
+    if (body.startsWith("||")) {
+      prefix = "^(?:[a-z][a-z0-9+.-]*:)?//(?:[^/?#]*\\.)?";
+      body = body.slice(2);
+    } else if (body.startsWith("|")) {
+      prefix = "^";
+      body = body.slice(1);
+    }
+    if (body.endsWith("|")) {
+      suffix = "$";
+      body = body.slice(0, -1);
+    }
+
+    let escaped = "";
+    for (const char of body) {
+      if (char === "*") escaped += ".*";
+      else if (char === "^") escaped += "(?:[^a-zA-Z0-9_\\-.%]|$)";
+      else escaped += char.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+
+    const regexp = new RegExp(prefix + escaped + suffix, "i");
+    if (filterCache.size > 200) filterCache.clear();
+    filterCache.set(source, regexp);
+    return regexp;
+  }
+
+  function matchesUrl(url, pattern) {
+    if (!url) return false;
+    try {
+      return urlFilterToRegExp(pattern).test(String(url));
+    } catch (error) {
+      return false;
+    }
+  }
+
+  /**
+   * Answers "if I open this URL, which headers are sent?". Higher priority
+   * rules win per header name, matching Chrome's precedence.
+   */
+  function previewForUrl(state, url) {
+    const { rules, warnings } = compile(state);
+    const matched = rules.filter((rule) => !rule.condition.urlFilter || matchesUrl(url, rule.condition.urlFilter));
+    matched.sort((left, right) => right.priority - left.priority || left.id - right.id);
+
+    const headers = [];
+    const seen = new Set();
+    for (const rule of matched) {
+      for (const header of rule.action.requestHeaders) {
+        const key = header.header.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        headers.push({ ...header, ruleId: rule.id, priority: rule.priority });
+      }
+    }
+
+    return {
+      url: String(url || ""),
+      globallyEnabled: state?.globallyEnabled === true,
+      totalRules: rules.length,
+      rules: matched,
+      headers,
+      warnings
+    };
+  }
+
+  function headerFromModHeader(header) {
+    const operation = header?.appendMode === true || header?.operation === "append"
+      ? "append"
+      : header?.operation === "remove"
+        ? "remove"
+        : "set";
+    return {
+      name: String(header?.name ?? ""),
+      value: String(header?.value ?? ""),
+      enabled: header?.enabled !== false,
+      operation,
+      comment: String(header?.comment ?? "")
+    };
+  }
+
+  function parseCurl(command) {
+    const headers = [];
+    const pattern = /(?:-H|--header)\s+(?:'([^']*)'|"((?:[^"\\]|\\.)*)"|(\S+))/g;
+    let match;
+    while ((match = pattern.exec(command))) {
+      const raw = match[1] ?? match[2] ?? match[3] ?? "";
+      const separator = raw.indexOf(":");
+      if (separator <= 0) continue;
+      const name = raw.slice(0, separator).trim();
+      if (!name) continue;
+      headers.push({ name, value: raw.slice(separator + 1).trim(), enabled: true, operation: "set" });
+    }
+
+    if (headers.length === 0) throw new Error("No -H / --header entries found in this curl command");
+
+    return {
+      version: STATE_VERSION,
+      revision: 0,
+      globallyEnabled: false,
+      activeProfileId: "imported-curl",
+      settings: {},
+      profiles: [{
+        id: "imported-curl",
+        name: "Imported from curl",
+        color: PROFILE_COLORS[0],
+        alwaysOn: false,
+        headers,
+        filters: []
+      }]
+    };
+  }
+
+  /**
+   * Accepts this extension's export, a ModHeader export or a curl command.
+   * Imports always start paused so nothing is injected until the user enables
+   * the extension.
+   */
+  function parseImport(raw) {
+    const text = String(raw ?? "").trim();
+    if (!text) throw new Error("The file is empty");
+    if (/^curl(\s|$)/i.test(text)) {
+      const state = normalizeState(parseCurl(text));
+      state.globallyEnabled = false;
+      return { state, source: "curl", skippedFilters: 0 };
+    }
+
+    let json;
+    try {
+      json = JSON.parse(text);
+    } catch (error) {
+      throw new Error("Not valid JSON and not a curl command");
+    }
+
+    const profiles = Array.isArray(json) ? json : Array.isArray(json?.profiles) ? json.profiles : null;
+    if (!profiles || profiles.length === 0) throw new Error("No profiles found in this file");
+
+    const looksLikeOurs = Boolean(json?.settings)
+      || typeof json?.activeProfileId === "string"
+      || profiles.some((profile) => (profile?.filters || []).some((filter) => typeof filter?.pattern === "string"));
+
+    if (looksLikeOurs) {
+      return { state: normalizeState(json), source: "header-profiles", skippedFilters: 0 };
+    }
+
+    let skippedFilters = 0;
+    const mapped = {
+      version: STATE_VERSION,
+      revision: 0,
+      globallyEnabled: false,
+      activeProfileId: "",
+      settings: {},
+      profiles: profiles.slice(0, LIMITS.profiles).map((profile, index) => {
+        const filters = [];
+        for (const filter of profile?.filters || []) {
+          if (typeof filter?.pattern === "string") {
+            filters.push({ pattern: filter.pattern, enabled: filter.enabled !== false });
+          } else if (typeof filter?.urlFilter === "string") {
+            filters.push({ pattern: filter.urlFilter, enabled: filter.enabled !== false });
+          } else {
+            // ModHeader stores regex filters, which urlFilter cannot express.
+            skippedFilters += 1;
+          }
+        }
+
+        return {
+          id: uid("profile"),
+          name: String(profile?.title || profile?.name || `Imported ${index + 1}`),
+          color: PROFILE_COLORS[index % PROFILE_COLORS.length],
+          alwaysOn: false,
+          headers: (profile?.headers || []).map(headerFromModHeader),
+          filters
+        };
+      })
+    };
+
+    const state = normalizeState(mapped);
+    state.globallyEnabled = false;
+    state.activeProfileId = state.profiles[0].id;
+    return { state, source: "modheader", skippedFilters };
+  }
+
   root.HeaderRuleCompiler = {
     STATE_VERSION,
     DEFAULT_STATE,
@@ -454,6 +656,10 @@
     validateHeader,
     validateFilter,
     compile,
-    compileRules
+    compileRules,
+    matchesUrl,
+    urlFilterToRegExp,
+    previewForUrl,
+    parseImport
   };
 })(globalThis);

@@ -1702,3 +1702,76 @@ button {
     font-size: 12px;
   }
 }
+
+/* Remove operation: the value is irrelevant, show it as struck through. */
+.header-row.remove-operation .header-value {
+  color: #ff9ea2;
+  text-decoration: line-through;
+  opacity: .6;
+  cursor: not-allowed;
+}
+
+/* "Test my headers" URL preview. */
+.test-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.test-url-label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  color: #aaa;
+  font-size: 13px;
+}
+
+.test-url-input {
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid #514a4a;
+  border-radius: 7px;
+  outline: 0;
+  background: #080707;
+  color: #fff;
+  font: 14px ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+
+.test-url-input:focus {
+  border-color: #278adb;
+}
+
+.test-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.test-output {
+  max-height: 320px;
+  overflow: auto;
+}
+
+.preview-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.preview-table th,
+.preview-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid #2a2a2e;
+  text-align: left;
+  vertical-align: top;
+}
+
+.preview-table th {
+  color: #9a959c;
+  font-weight: 600;
+}
+
+.preview-table td {
+  color: #d8d5da;
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  word-break: break-all;
+}
