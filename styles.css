@@ -1775,3 +1775,29 @@ button {
   font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   word-break: break-all;
 }
+
+/* Auto-activation: profiles that apply only inside their URL filters. */
+.profile-status.auto-on {
+  color: #d9a400;
+}
+
+.drawer-profile-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.drawer-profile-auto {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #3a2f10;
+  color: #e0b64a;
+  font-size: 9px;
+  letter-spacing: .04em;
+}
+
+.drawer-profile-label .drawer-profile-name {
+  min-width: 0;
+}

@@ -5,7 +5,7 @@
   // declarativeNetRequest compilation. Loaded by the service worker
   // (importScripts), by dashboard.html and by the unit tests.
 
-  const STATE_VERSION = 3;
+  const STATE_VERSION = 4;
 
   const RESOURCE_TYPES = [
     "main_frame",
@@ -75,6 +75,7 @@
         name: "Profile 1",
         color: "#c86400",
         alwaysOn: false,
+        autoActivate: false,
         headers: [],
         filters: []
       },
@@ -83,6 +84,7 @@
         name: "Profile 2",
         color: "#4b4e60",
         alwaysOn: false,
+        autoActivate: false,
         headers: [
           {
             id: "header-1",
@@ -112,6 +114,7 @@
         name: "Profile 3",
         color: "#62dc00",
         alwaysOn: false,
+        autoActivate: false,
         headers: [],
         filters: []
       }
@@ -177,12 +180,45 @@
   }
 
   /**
+   * Explicit upgrade path for stored payloads. v1/v2 already share the current
+   * profile/header shape, so those steps are no-ops kept for traceability;
+   * v3 -> v4 introduces `autoActivate`.
+   */
+  const MIGRATIONS = {
+    1: (state) => state,
+    2: (state) => state,
+    3: (state) => ({
+      ...state,
+      profiles: (Array.isArray(state?.profiles) ? state.profiles : []).map((profile) => ({
+        autoActivate: false,
+        ...profile
+      }))
+    })
+  };
+
+  function migrate(value) {
+    if (!value || typeof value !== "object" || !Array.isArray(value.profiles)) return value;
+
+    let state = value;
+    const declared = Number.isFinite(state.version) ? Math.floor(state.version) : 1;
+    const start = Math.min(Math.max(declared, 1), STATE_VERSION);
+
+    for (let version = start; version < STATE_VERSION; version += 1) {
+      const migration = MIGRATIONS[version];
+      state = { ...(migration ? migration(state) : state), version: version + 1 };
+    }
+
+    return state;
+  }
+
+  /**
    * Turns anything that claims to be stored state (older versions, a hand
    * edited import, a partially corrupted object) into the current shape.
    * Missing ids are generated, duplicate ids are replaced, arrays are capped.
    */
   function normalizeState(value) {
-    const source = value && Array.isArray(value.profiles) && value.profiles.length ? value : DEFAULT_STATE;
+    const migrated = migrate(value);
+    const source = migrated && Array.isArray(migrated.profiles) && migrated.profiles.length ? migrated : DEFAULT_STATE;
 
     const seenProfileIds = new Set();
     const profiles = source.profiles.slice(0, LIMITS.profiles).map((profile, index) => {
@@ -204,6 +240,7 @@
         name: String(profile?.name || `Profile ${index + 1}`).slice(0, LIMITS.profileNameLength),
         color: String(profile?.color || PROFILE_COLORS[index % PROFILE_COLORS.length]),
         alwaysOn: profile?.alwaysOn === true,
+        autoActivate: profile?.autoActivate === true && profile?.alwaysOn !== true,
         headers,
         filters
       };
@@ -211,19 +248,19 @@
 
     if (profiles.length === 0) profiles.push(emptyProfile(0));
 
-    const activeProfileId = profiles.some((profile) => profile.id === value?.activeProfileId)
-      ? value.activeProfileId
+    const activeProfileId = profiles.some((profile) => profile.id === migrated?.activeProfileId)
+      ? migrated.activeProfileId
       : profiles[0].id;
 
     return {
       version: STATE_VERSION,
-      revision: Number.isFinite(value?.revision) ? Math.max(0, Math.floor(value.revision)) : 0,
+      revision: Number.isFinite(migrated?.revision) ? Math.max(0, Math.floor(migrated.revision)) : 0,
       activeProfileId,
-      globallyEnabled: value?.globallyEnabled === true,
+      globallyEnabled: migrated?.globallyEnabled === true,
       settings: {
-        showComments: value?.settings?.showComments === true,
-        alwaysStayEnabled: value?.settings?.alwaysStayEnabled === true,
-        floatingTools: value?.settings?.floatingTools === true
+        showComments: migrated?.settings?.showComments === true,
+        alwaysStayEnabled: migrated?.settings?.alwaysStayEnabled === true,
+        floatingTools: migrated?.settings?.floatingTools === true
       },
       profiles
     };
@@ -403,25 +440,59 @@
     const activeProfile = state.profiles.find((profile) => profile.id === state.activeProfileId) || state.profiles[0];
     if (!activeProfile) return { rules, warnings };
 
-    const ordered = [
-      ...state.profiles.filter((profile) => profile.alwaysOn && profile.id !== activeProfile.id),
-      activeProfile
-    ];
+    // Validate every profile exactly once so each issue is reported once.
+    const prepared = state.profiles.map((profile) => {
+      const headers = profileRequestHeaders(profile);
+      const filters = profileFilters(profile);
+      warnings.push(...headers.warnings, ...filters.warnings);
+      return { profile, requestHeaders: headers.requestHeaders, patterns: filters.patterns };
+    });
+
+    const byId = new Map(prepared.map((entry) => [entry.profile.id, entry]));
+
+    for (const entry of prepared) {
+      if (entry.profile.alwaysOn && entry.patterns.length === 0) {
+        warnings.push(issue(
+          "global-scope",
+          "info",
+          `"${entry.profile.name}" is always on without URL filters, so it applies to every request.`,
+          { profileId: entry.profile.id }
+        ));
+      }
+    }
+
+    const autoEntries = prepared
+      .filter((entry) => entry.profile.autoActivate && !entry.profile.alwaysOn && entry.profile.id !== activeProfile.id)
+      .filter((entry) => {
+        const usable = entry.patterns.length > 0;
+        if (!usable) {
+          warnings.push(issue(
+            "auto-without-filters",
+            "warning",
+            `"${entry.profile.name}" auto-activates but has no valid URL filter, so it is ignored.`,
+            { profileId: entry.profile.id }
+          ));
+        }
+        return usable;
+      });
+
+    const alwaysOnEntries = prepared.filter(
+      (entry) => entry.profile.alwaysOn && entry.profile.id !== activeProfile.id
+    );
+
+    // Priority order: the active profile wins, then auto profiles (list order),
+    // then always-on profiles.
+    const ordered = [...alwaysOnEntries, ...autoEntries, byId.get(activeProfile.id)].filter(Boolean);
+
     const enabled = state.globallyEnabled === true;
-
     let ruleId = 1000;
-    ordered.forEach((profile, profileIndex) => {
-      const { requestHeaders, warnings: headerWarnings } = profileRequestHeaders(profile);
-      warnings.push(...headerWarnings);
 
-      const { patterns, warnings: filterWarnings } = profileFilters(profile);
-      warnings.push(...filterWarnings);
+    ordered.forEach((entry, profileIndex) => {
+      // Validation above still runs while paused so the UI can explain what
+      // would happen, but no rules are emitted.
+      if (!enabled || entry.requestHeaders.length === 0) return;
 
-      // Still validate every profile while paused so the UI can explain what
-      // would happen, but do not emit rules.
-      if (!enabled || requestHeaders.length === 0) return;
-
-      const conditions = patterns.length ? patterns : [null];
+      const conditions = entry.patterns.length ? entry.patterns : [null];
       for (const pattern of conditions) {
         if (rules.length >= LIMITS.rules) {
           warnings.push(issue("rule-limit", "error", `The rule limit (${LIMITS.rules}) was reached; some filter combinations are not applied.`));
@@ -430,7 +501,7 @@
         rules.push({
           id: ruleId++,
           priority: 100 + profileIndex,
-          action: { type: "modifyHeaders", requestHeaders },
+          action: { type: "modifyHeaders", requestHeaders: entry.requestHeaders },
           condition: pattern
             ? { urlFilter: pattern, resourceTypes: RESOURCE_TYPES }
             : { resourceTypes: RESOURCE_TYPES }
@@ -440,6 +511,7 @@
 
     return { rules, warnings };
   }
+
 
   function compileRules(state) {
     return compile(state).rules;
@@ -653,6 +725,8 @@
     uid,
     canAppendHeader,
     normalizeState,
+    migrate,
+    MIGRATIONS,
     validateHeader,
     validateFilter,
     compile,

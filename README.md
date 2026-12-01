@@ -35,6 +35,15 @@ The demo profile (`x-tt-env`) is pre-scoped to `||bytehouse` instead of `<all_ur
 
 Chrome can only send one value per header name (`append` is limited to an allowlist such as `accept-language`). If two enabled rows share a name, the later one wins — the earlier row is underlined amber with a tooltip explaining it is shadowed, and “Keep only this value” disables the others.
 
+### Auto-activate by URL
+
+Right-click a profile → **Auto-activate on URL filters**. That profile then only applies to requests matching its URL filters, while the active profile keeps working everywhere else. Typical ppe/qa setup:
+
+- Profile **ppe**: `x-tt-env: ppe_bytehouse`, URL filter `||ppe.bytehouse`, auto-activate on.
+- Profile **qa**: `x-tt-env: qa_bytehouse`, URL filter `||qa.bytehouse`, auto-activate on.
+
+Priority order is: active profile → auto-activated profiles (list order) → always-on profiles. An auto profile **without any URL filter is ignored and flagged** instead of silently applying everywhere, and “Always stay on” / “Auto-activate” are mutually exclusive.
+
 ### Bad rows never take everything down
 
 Rows are validated before compilation. An invalid name, a protected header (`content-length`), or a value containing CR/LF is skipped and reported inline, while the rest of the configuration keeps working. If Chrome still rejects a batch, the service worker bisects it, keeps the valid rules and lists the rejected ones in the banner.

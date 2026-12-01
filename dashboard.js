@@ -363,7 +363,8 @@ function renderProfileRail() {
     button.className = `rail-profile${selected ? " selected" : ""}`;
     button.dataset.profileId = profile.id;
     button.setAttribute("aria-label", profile.name);
-    button.title = profile.name;
+    button.classList.toggle("auto", profile.autoActivate);
+    button.title = profile.autoActivate ? `${profile.name} · auto on URL filters` : profile.name;
 
     const circle = document.createElement("span");
     circle.className = "profile-circle";
@@ -371,9 +372,13 @@ function renderProfileRail() {
     circle.textContent = String(index + 1);
 
     const status = document.createElement("span");
+    const autoOn = profile.autoActivate
+      && state.globallyEnabled
+      && hasActiveHeaders
+      && profile.filters.some((filter) => filter.enabled && validateFilter(filter.pattern).ok);
     const rulesOn = (selected || profile.alwaysOn) && state.globallyEnabled && hasActiveHeaders;
-    status.className = `profile-status${rulesOn ? " rules-on" : ""}`;
-    status.textContent = rulesOn ? "✓" : "";
+    status.className = `profile-status${rulesOn || autoOn ? " rules-on" : ""}${autoOn && !rulesOn ? " auto-on" : ""}`;
+    status.textContent = rulesOn ? "✓" : autoOn ? "A" : "";
 
     button.append(circle, status);
     elements.profileRail.append(button);
@@ -402,11 +407,25 @@ function renderDrawerProfileList(query = elements.profileSearchInput.value.trim(
     const name = document.createElement("span");
     name.className = "drawer-profile-name";
     name.textContent = profile.name;
+    const autoOn = profile.autoActivate
+      && state.globallyEnabled
+      && hasRules
+      && profile.filters.some((filter) => filter.enabled && validateFilter(filter.pattern).ok);
+    const label = document.createElement("span");
+    label.className = "drawer-profile-label";
+    label.append(name);
+    if (profile.autoActivate) {
+      const badge = document.createElement("span");
+      badge.className = "drawer-profile-auto";
+      badge.textContent = "AUTO";
+      label.append(badge);
+    }
+
     const status = document.createElement("span");
     const on = state.globallyEnabled && hasRules && (selected || profile.alwaysOn);
-    status.className = `drawer-profile-status${on ? " on" : ""}`;
-    status.textContent = on ? "✓" : "";
-    button.append(circle, name, status);
+    status.className = `drawer-profile-status${on || autoOn ? " on" : ""}`;
+    status.textContent = on ? "✓" : autoOn ? "A" : "";
+    button.append(circle, label, status);
     elements.drawerProfileList.append(button);
   });
 }
@@ -764,6 +783,12 @@ function openProfileContextMenu(profileId, x, y) {
   const alwaysButton = elements.profileContextMenu.querySelector('[data-profile-action="always-on"]');
   alwaysButton.textContent = `${profile.alwaysOn ? "☑" : "□"} Always stay on`;
   alwaysButton.setAttribute("aria-checked", String(profile.alwaysOn));
+
+  const autoButton = elements.profileContextMenu.querySelector('[data-profile-action="auto"]');
+  autoButton.textContent = `${profile.autoActivate ? "☑" : "□"} Auto-activate on URL filters`;
+  autoButton.setAttribute("aria-checked", String(profile.autoActivate));
+  autoButton.disabled = profile.alwaysOn;
+  autoButton.title = profile.alwaysOn ? "Turn off “Always stay on” first" : "Applies only to requests matching this profile's URL filters";
   elements.profileContextMenu.querySelector('[data-profile-action="delete"]').disabled = state.profiles.length === 1;
   elements.profileContextMenu.querySelector('[data-profile-action="up"]').disabled = index === 0;
   elements.profileContextMenu.querySelector('[data-profile-action="down"]').disabled = index === state.profiles.length - 1;
@@ -1243,8 +1268,24 @@ elements.profileContextMenu.addEventListener("click", (event) => {
   if (action === "always-on") {
     snapshotForHistory();
     profile.alwaysOn = !profile.alwaysOn;
+    if (profile.alwaysOn) profile.autoActivate = false;
     renderAll();
     saveNow();
+  }
+  if (action === "auto") {
+    snapshotForHistory();
+    profile.autoActivate = !profile.autoActivate;
+    if (profile.autoActivate) profile.alwaysOn = false;
+    renderAll();
+    saveNow();
+
+    if (profile.autoActivate) {
+      const hasFilters = profile.filters.some((filter) => filter.enabled && validateFilter(filter.pattern).ok);
+      if (!hasFilters) {
+        showToast("Add a URL filter so this profile only applies there", true);
+        if (profile.id === state.activeProfileId) openFilters();
+      }
+    }
   }
   if (action === "add") addProfile();
   if (action === "clone") addProfile(profile);

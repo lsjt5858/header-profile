@@ -12,7 +12,8 @@ const {
   validateFilter,
   matchesUrl,
   previewForUrl,
-  parseImport
+  parseImport,
+  migrate
 } = globalThis.HeaderRuleCompiler;
 
 function stateClone() {
@@ -188,7 +189,7 @@ test("normalizeState repairs ids, caps arrays and keeps the revision", () => {
     ]
   });
 
-  assert.equal(state.version, 3);
+  assert.equal(state.version, 4);
   assert.equal(state.revision, 42);
   assert.equal(state.activeProfileId, "dup");
   assert.equal(state.settings.showComments, false);
@@ -204,7 +205,7 @@ test("normalizeState falls back to the default state for garbage", () => {
   for (const garbage of [null, undefined, {}, { profiles: [] }, { profiles: "nope" }]) {
     const state = normalizeState(garbage);
     assert.equal(state.profiles.length, DEFAULT_STATE.profiles.length);
-    assert.equal(state.version, 3);
+    assert.equal(state.version, 4);
   }
 });
 
@@ -335,4 +336,105 @@ test("parseImport rejects empty and unknown input", () => {
   assert.throws(() => parseImport(""), /empty/i);
   assert.throws(() => parseImport("{\"hello\":1}"), /No profiles/i);
   assert.throws(() => parseImport("curl https://example.com"), /header/i);
+});
+
+test("auto-activating profiles apply only inside their URL filters", () => {
+  const state = stateClone();
+  state.globallyEnabled = true;
+
+  const auto = state.profiles[0];
+  auto.autoActivate = true;
+  auto.headers = [{ id: "a", name: "x-env", value: "from-auto", enabled: true }];
+  auto.filters = [{ id: "f", pattern: "||ppe.test", enabled: true }];
+
+  const active = activeProfile(state);
+  active.filters = [];
+  active.headers = [{ id: "b", name: "x-base", value: "always", enabled: true }];
+
+  const onPpe = previewForUrl(state, "https://ppe.test/work");
+  assert.deepEqual(
+    onPpe.headers.map((header) => `${header.header}=${header.value}`).sort(),
+    ["x-base=always", "x-env=from-auto"]
+  );
+
+  const elsewhere = previewForUrl(state, "https://other.test/work");
+  assert.deepEqual(elsewhere.headers.map((header) => `${header.header}=${header.value}`), ["x-base=always"]);
+});
+
+test("auto-activation without a URL filter is ignored with a warning", () => {
+  const state = stateClone();
+  state.globallyEnabled = true;
+  state.profiles[0].autoActivate = true;
+  state.profiles[0].headers = [{ id: "a", name: "x-auto", value: "1", enabled: true }];
+  state.profiles[0].filters = [];
+
+  const { rules, warnings } = compile(state);
+  assert.equal(rules.length, 1, "only the active profile compiles");
+  assert.ok(warnings.some((entry) => entry.code === "auto-without-filters"));
+  assert.equal(previewForUrl(state, "https://anything.test").headers.some((h) => h.header === "x-auto"), false);
+});
+
+test("the active profile outranks auto profiles, which outrank always-on profiles", () => {
+  const state = stateClone();
+  state.globallyEnabled = true;
+
+  const alwaysOn = state.profiles[0];
+  alwaysOn.alwaysOn = true;
+  alwaysOn.headers = [{ id: "a", name: "x-shared", value: "always", enabled: true }];
+  alwaysOn.filters = [];
+
+  const auto = state.profiles[2];
+  auto.autoActivate = true;
+  auto.headers = [{ id: "b", name: "x-shared", value: "auto", enabled: true }];
+  auto.filters = [{ id: "f", pattern: "||shared.test", enabled: true }];
+
+  const active = activeProfile(state);
+  active.headers = [{ id: "c", name: "x-shared", value: "active", enabled: true }];
+  active.filters = [];
+
+  const { rules } = compile(state);
+  const priorities = rules.map((rule) => rule.priority);
+  assert.ok(priorities[0] < priorities[1], "always-on has the lowest priority");
+  assert.ok(priorities[1] < priorities[2], "the active profile has the highest priority");
+
+  const preview = previewForUrl(state, "https://shared.test/");
+  assert.equal(preview.headers.find((header) => header.header === "x-shared").value, "active");
+});
+
+test("migrate upgrades an old payload to the current state version", () => {
+  const old = {
+    version: 3,
+    revision: 7,
+    globallyEnabled: true,
+    activeProfileId: "p1",
+    settings: { showComments: true, alwaysStayEnabled: false, floatingTools: false },
+    profiles: [{
+      id: "p1",
+      name: "Old",
+      color: "#4b4e60",
+      alwaysOn: false,
+      headers: [{ id: "h", name: "x-a", value: "1", enabled: true }],
+      filters: []
+    }]
+  };
+
+  const migrated = migrate(structuredClone(old));
+  assert.equal(migrated.version, 4);
+  assert.equal(migrated.profiles[0].autoActivate, false);
+  assert.equal(migrated.profiles[0].headers[0].value, "1");
+
+  const normalized = normalizeState(structuredClone(old));
+  assert.equal(normalized.version, 4);
+  assert.equal(normalized.revision, 7);
+  assert.equal(normalized.profiles[0].autoActivate, false);
+});
+
+test("alwaysOn wins over autoActivate when both are set", () => {
+  const normalized = normalizeState({
+    version: 4,
+    globallyEnabled: true,
+    profiles: [{ id: "p", name: "both", alwaysOn: true, autoActivate: true, headers: [], filters: [] }]
+  });
+  assert.equal(normalized.profiles[0].alwaysOn, true);
+  assert.equal(normalized.profiles[0].autoActivate, false);
 });

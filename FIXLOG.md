@@ -180,7 +180,8 @@ npm run smoke → smoke passed
 
 ## 8. P1 第一批（工作区改动，未提交，等待点头）
 
-> 按新约定：本轮改动**只留在工作区**，没有 `git commit` / `git push`。
+> 按新约定：本轮改动只留在工作区，我没有 commit/push。
+> 后续：你已手动提交为 `38466d6 feat: 新增 header 移除功能、URL 测试面板与导入支持` 并推送（本人未参与该次提交）。
 
 **8.1 `remove` 操作（P1 #9）**
 - 规则：`operation: "remove"` 直接下发 `{header, operation:"remove"}`（不带 value）；对该行不再校验 value，换行/控制字符也不会污染规则。
@@ -215,7 +216,38 @@ npm run smoke → smoke passed
 ```
 另用无头 Chrome 注入“同名 set + remove”状态确认：`header-row remove-operation`、`shadowed` 行、编辑器 `remove` 选项、`Reload page` 菜单项均正确渲染。
 
-**仍未做（下一批）**：按 host 自动切 profile、按 tab 生效、排除域名/方法/资源类型、正式迁移注册表、Playwright E2E、i18n、权限最小化。
+**仍未做（下一批）**：按 tab 生效、排除域名/方法/资源类型、Playwright E2E、i18n、权限最小化（自动切换与迁移注册表已在 §9 完成）。
+
+---
+
+## 9. P1 第二批：按域名自动切换 profile + 状态迁移注册表（#10 / #24）
+
+> 同样只改工作区，**未提交**。
+
+**9.1 自动生效（auto-activate）**
+- 数据模型：profile 新增 `autoActivate`。语义 = “只在匹配自己 URL 过滤的请求上生效”，与 `alwaysOn`（全局生效）互斥（同时为 true 时规范化保留 `alwaysOn` 并清掉 `autoActivate`）。
+- 编译：先对每个 profile 做一次校验（header + filter），再按 **always-on → auto（按列表顺序）→ 当前 profile** 排序下发，`priority = 100 + index`，因此优先级为“当前 profile > auto > always-on”。
+- 安全阀：`autoActivate` 但没有任何合法 URL 过滤时**不生效**，并产生 `auto-without-filters` 警告，避免“以为限定了域名，其实全站生效”。
+- 提示：`alwaysOn` 且无过滤产生 `global-scope`（info）警告，说明它作用于所有请求。
+- 交互：profile 右键菜单新增 `◎ Auto-activate on URL filters`（与 Always stay on 联动禁用）；rail 状态点显示 `A`（琥珀色）；抽屉里给该 profile 加 `AUTO` 徽章；打开 auto 但没有过滤时直接弹出过滤对话框（当前 profile）或提示补过滤。
+- 帮助对话框补了一条说明。
+
+**9.2 迁移注册表**
+- `STATE_VERSION` 3 → 4，新增 `MIGRATIONS`（v1/v2 为显式空迁移，v3→v4 补 `autoActivate`）与 `migrate()`；`normalizeState` 先迁移再规范化，未知版本按当前版本处理。
+- 导出 `migrate` / `MIGRATIONS` 以便测试与后续排障。
+
+**9.3 测试**
+- 新增 4 条：auto 只在过滤内生效、auto 无过滤被忽略且告警、优先级 active > auto > always-on、旧版本 payload 迁移；并更新两处 `version` 断言（3 → 4）。
+
+**验证**
+```
+npm run check → check passed
+npm test      → 29 passed（25 compiler + 4 service worker）
+npm run smoke → smoke passed
+```
+无头 Chrome 注入“profile 1 auto + `||ppe.test`”状态：rail 出现 `rail-profile auto`、状态点为 `A`（`auto-on`），且无告警；注入“auto 无过滤”状态：顶部出现 1 条配置问题，符合预期。
+
+**下一批剩余**：按 tab 生效、排除域名/方法/资源类型、i18n、权限最小化、Playwright E2E。
 
 ---
 
@@ -239,7 +271,7 @@ npm run smoke → smoke passed
 - `npm run smoke` → smoke passed（无头 Chrome 渲染 dashboard.html）
 - `npm run package` → `dist/header-profiles-1.1.0.zip`（33.0 KiB）
 
-**仍待处理（P1/P2，见评审清单）**：按 tab 生效、按域名自动切 profile、排除域名/方法/资源类型、响应头、值遮罩/变量、正式迁移注册表、i18n、`chrome.commands` 快捷键、权限最小化（`optional_host_permissions` + 动态注册 content script）、Playwright E2E。
+**仍待处理（P1/P2，见评审清单）**：按 tab 生效、排除域名/方法/资源类型、响应头、值遮罩/变量、i18n、`chrome.commands` 快捷键、权限最小化（`optional_host_permissions` + 动态注册 content script）、Playwright E2E。
 
 **提交记录（`git log --oneline`）**
 
