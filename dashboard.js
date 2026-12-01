@@ -11,8 +11,7 @@ const {
   compile,
   normalizeState,
   uid,
-  validateFilter,
-  validateHeader
+  validateFilter
 } = HeaderRuleCompiler;
 
 const elements = {
@@ -64,7 +63,7 @@ let contextProfileId = null;
 let contextHeaderId = null;
 let editingHeaderId = null;
 let serverStatus = null;
-let currentIssues = { warnings: [], byHeader: new Map(), byFilter: new Map() };
+let currentIssues = { warnings: [], byHeader: new Map() };
 
 function clone(value) {
   return structuredClone(value);
@@ -236,24 +235,16 @@ function watchStorage() {
 function refreshIssues() {
   const { warnings } = compile(state);
   const byHeader = new Map();
-  const byFilter = new Map();
 
   for (const entry of warnings) {
-    if (!entry || entry.level === "info") continue;
-    if (entry.headerId) {
-      if (!byHeader.has(entry.headerId)) byHeader.set(entry.headerId, []);
-      byHeader.get(entry.headerId).push(entry);
-    }
-    if (entry.filterId) {
-      if (!byFilter.has(entry.filterId)) byFilter.set(entry.filterId, []);
-      byFilter.get(entry.filterId).push(entry);
-    }
+    if (!entry || entry.level === "info" || !entry.headerId) continue;
+    if (!byHeader.has(entry.headerId)) byHeader.set(entry.headerId, []);
+    byHeader.get(entry.headerId).push(entry);
   }
 
   currentIssues = {
     warnings: warnings.filter((entry) => entry.level !== "info"),
-    byHeader,
-    byFilter
+    byHeader
   };
   return currentIssues;
 }
@@ -429,8 +420,11 @@ function renderHeaderSection() {
     const comment = row.querySelector(".header-comment");
     enabled.checked = header.enabled;
     name.value = header.name;
+    name.maxLength = LIMITS.nameLength;
     value.value = header.value;
+    value.maxLength = LIMITS.valueLength;
     comment.value = header.comment;
+    comment.maxLength = LIMITS.commentLength;
     row.classList.toggle("has-comment", state.settings.showComments || header.showComment);
     row.classList.toggle("append-operation", header.operation === "append");
     value.title = header.operation === "append" ? "Append operation" : "Override operation";
@@ -474,6 +468,7 @@ function renderFilterDraft() {
     row.dataset.filterId = filter.id;
     row.querySelector(".filter-enabled").checked = filter.enabled;
     pattern.value = filter.pattern;
+    pattern.maxLength = LIMITS.filterLength;
 
     const check = validateFilter(filter.pattern);
     pattern.classList.toggle("invalid", check.issues.some((entry) => entry.level === "error"));
@@ -552,6 +547,11 @@ async function restoreLatestBackup() {
 }
 
 function addHeader() {
+  if (getActiveProfile().headers.length >= LIMITS.headers) {
+    showToast(`A profile can hold at most ${LIMITS.headers} header rows`, true);
+    return;
+  }
+
   snapshotForHistory();
   const header = { id: uid("header"), name: "", value: "", enabled: true, operation: "set", comment: "", showComment: false };
   getActiveProfile().headers.push(header);
@@ -562,12 +562,17 @@ function addHeader() {
 }
 
 function addProfile(sourceProfile = null) {
+  if (state.profiles.length >= LIMITS.profiles) {
+    showToast(`At most ${LIMITS.profiles} profiles are supported`, true);
+    return;
+  }
+
   snapshotForHistory();
   const profileNumber = state.profiles.length + 1;
   const newProfile = sourceProfile ? {
     ...clone(sourceProfile),
     id: uid("profile"),
-    name: `${sourceProfile.name} copy`,
+    name: `${sourceProfile.name} copy`.slice(0, LIMITS.profileNameLength),
     alwaysOn: false,
     headers: sourceProfile.headers.map((header) => ({ ...clone(header), id: uid("header") })),
     filters: sourceProfile.filters.map((filter) => ({ ...clone(filter), id: uid("filter") }))
@@ -676,6 +681,8 @@ function toggleGlobalState() {
   state.globallyEnabled = !state.globallyEnabled;
   renderGlobalState();
   renderProfileRail();
+  applyRowIssues();
+  renderNotice();
   saveNow();
 }
 
@@ -1104,6 +1111,11 @@ function openFilters() {
 document.querySelector("#filterButton").addEventListener("click", openFilters);
 
 document.querySelector("#addFilterButton").addEventListener("click", () => {
+  if (filterDraft.length >= LIMITS.filters) {
+    showToast(`A profile can hold at most ${LIMITS.filters} URL filters`, true);
+    return;
+  }
+
   const filter = { id: uid("filter"), pattern: "", enabled: true };
   filterDraft.push(filter);
   renderFilterDraft();

@@ -114,3 +114,58 @@
 **影响文件**：`dashboard.html`、`dashboard.js`、`styles.css`
 
 **验证**：无头渲染后 DOM 中 `pro-badge` / `thumb-icon` / `section-kebab` 计数为 0；CSS 花括号平衡（256/256）；header 行仍正常渲染。
+
+---
+
+## 6. 工程化：可复跑的校验、测试、打包（P0 #23）+ 悬浮球加固
+
+**问题**
+- 没有 `package.json`：`npm test` 不存在，单测只能手敲路径；`node --test tests/` 还会直接报错。
+- 没有 lint/静态检查、没有 CI、没有发布打包脚本；README 的安装路径已过期。
+- 悬浮球在扩展重载后 `sendMessage` 抛 “Extension context invalidated”，点击无反应；被 SPA 移除后不会重建。
+
+**做法**
+- 新增 `package.json`（无依赖，`private`），脚本：
+  - `npm run check` → `scripts/check.mjs`：manifest/package 版本一致、manifest 必需字段与权限、所有被引用的本地文件存在、全部 JS `node --check`、CSS 花括号平衡、compiler 可加载并编译、测试文件存在。
+  - `npm test` → `scripts/test.mjs`：自动收集 `tests/*.test.js` 交给 `node --test`。
+  - `npm run smoke` → `scripts/smoke.mjs`：无头 Chrome 渲染 `dashboard.html`，断言 header 行、notice 条、无页面级 JS 异常；找不到浏览器时明确 SKIP。
+  - `npm run package` → `scripts/package.mjs`：产出 `dist/header-profiles-<version>.zip`（仅运行期文件）。
+- 新增 `.github/workflows/ci.yml`：push/PR 上跑 `npm run check` + `npm test`（无需 install）。
+- `manifest.json` / `package.json` 版本统一为 `1.1.0`；`.gitignore` 增加 `dist/`、`.memsearch/`。
+- README 重写：安全默认、同名冲突语义、备份/恢复、架构图（storage → SW → DNR）、命令、排障、限额。
+- 悬浮球：所有 `sendMessage` 包 try/catch（上下文失效时自动移除按钮而不是抛错）；`alwaysStayEnabled` 锁定时按钮抖动并给出说明；`MutationObserver` 在按钮被页面移除后自动重建。
+- 输入框 `maxlength` 改用共享的 `LIMITS`，避免前端能造出必被截断的值。
+
+**影响文件**：`package.json`、`scripts/*.mjs`、`.github/workflows/ci.yml`、`manifest.json`、`README.md`、`.gitignore`、`floating-tools.js`、`dashboard.js`
+
+**验证**
+```
+npm run check   → check passed · 4 scripts · 1 test file(s) · manifest 1.1.0
+npm test        → 12 passed
+npm run smoke   → smoke passed · 3 rendered row marker(s)
+npm run package → dist/header-profiles-1.1.0.zip · 32.3 KiB
+```
+
+---
+
+## P0 对照表与最终验证
+
+| P0 | 状态 | 落地位置 |
+| --- | --- | --- |
+| 1. 默认全站注入 `x-tt-env` | 已修 | `DEFAULT_STATE`: `globallyEnabled:false` + `||bytehouse` 过滤 |
+| 2. 同名 header 静默丢弃 | 已修 | `profileRequestHeaders()` 产出 `shadowed` 警告 + 行内标记 + “Keep only this value” |
+| 3. 一条坏规则导致整批失败 | 已修 | 编译期逐条校验 + SW 二分剔除 + 状态回传/badge |
+| 4. 防抖保存丢改动 | 已修 | 每次修改立即写 storage，删除 debounce |
+| 5. 两个界面互相覆盖 | 已修 | `revision` + `storage.onChanged` 采纳（含焦点/光标恢复） |
+| 6. 删除/重置无确认、不可恢复 | 已修 | 确认对话框 + 最近 5 份备份 + 菜单恢复 |
+| 7. 假菜单/Pro 徽章/死按钮 | 已修 | 删除 6 处占位 UI 及对应 JS/CSS |
+| 22. 状态源重复 | 已修 | `rule-compiler.js` 唯一来源，dashboard/SW/tests 共用 |
+| 23. 无构建/测试/CI | 已修 | `package.json` + check/test/smoke/package + GitHub Actions |
+
+**最终验证**
+- `npm run check` 通过
+- `npm test` 12/12 通过
+- `npm run smoke` 通过（无头 Chrome）
+- `npm run package` 产出 1.1.0 zip
+
+**仍待处理（P1/P2，见评审清单）**：按 tab 生效、按域名自动切 profile、导入 ModHeader/curl、响应头、值遮罩/变量、i18n、`chrome.commands` 快捷键、权限最小化（`optional_host_permissions` + 动态注册 content script）、E2E 主流程。

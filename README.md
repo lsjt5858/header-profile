@@ -1,39 +1,98 @@
-# Header Profiles Chrome extension
+# Header Profiles
 
-A Manifest V3 Chrome extension for creating switchable request-header profiles. The interface mirrors the supplied ModHeader-style reference while keeping the implementation self-contained and free of remote dependencies.
+A Manifest V3 Chrome extension for switchable request-header profiles. Everything is local: no remote code, no analytics, no page content is read.
 
-## Install locally
+## Install (unpacked)
 
-1. Open `chrome://extensions` in Google Chrome.
-2. Turn on **Developer mode** in the top-right corner.
-3. Click **Load unpacked**.
-4. Select this project folder: `/Users/bytedance/Documents/bytehouse_header`.
-5. Pin **Header Profiles** to the toolbar and click its icon.
+1. Open `chrome://extensions`.
+2. Turn on **Developer mode** (top-right).
+3. Click **Load unpacked** and select this repository folder.
+4. Pin **Header Profiles** and click its icon.
 
-The toolbar icon opens a compact 600 × 500 popup matching the reference. Use the expand icon in its top bar to open the full-size configuration page. Chrome shows an `ON`, `OFF`, or `!` badge to indicate whether rules are active, inactive, or invalid.
+Requires Chrome 102+ (uses `chrome.storage.session` for rule status).
+
+## First run is safe by default
+
+A fresh install ships **paused**: no request is modified and no header leaves the browser until you enable the extension.
+The demo profile (`x-tt-env`) is pre-scoped to `||bytehouse` instead of `<all_urls>`.
+
+- The dashboard shows an amber banner: **“All header rules are paused.”** → `Enable`.
+- The toolbar badge shows `OFF` while paused, `ON` with the active rule count, and `!` when Chrome rejected a rule.
 
 ## Use
 
-- Edit a header name and value; changes save automatically.
-- Check or uncheck a row to enable or disable it.
-- Click **Filter** to limit a profile to URL filters such as `||example.com`.
-- Use the numbered profile buttons on the left to switch the active configuration.
-- Right-click a profile to keep it always on, clone/delete it, or move it up and down.
-- Use a header row's three-dot menu to expand, duplicate, clear, comment, reorder, or append supported headers.
-- Open the left drawer to search and sort profiles; use the top-right menu to test active rules and view shortcuts.
-- Enable **Floating tools** to show an opt-in page button; click it to pause/resume headers and right-click it to open settings.
-- Use the pause button in the top bar to temporarily disable every rule.
-- Refresh the destination page after changing rules so its requests use the new headers.
+- Edit a header name/value; every change is written to storage immediately (no autosave timer to lose).
+- Check/uncheck a row to include or exclude it.
+- **Filter** limits the active profile to Chrome URL filters such as `||example.com`; filters are OR-ed.
+- Numbered circles on the left switch profiles. Right-click a profile for always-on/clone/delete/move.
+- A header row's kebab menu offers expand, duplicate, clear, comment, move, append, and **“Keep only this value”**.
+- **Test my headers** shows the rules Chrome actually holds plus every configuration issue.
+- After changing rules, refresh the destination tab so requests pick up the new headers.
 
-The initial Profile 2 matches the reference image:
+### Same-name rows
 
-- `x-tt-env: ppe_bytehouse` (enabled)
-- `x-tt-env: qa_bytehouse` (disabled)
+Chrome can only send one value per header name (`append` is limited to an allowlist such as `accept-language`). If two enabled rows share a name, the later one wins — the earlier row is underlined amber with a tooltip explaining it is shadowed, and “Keep only this value” disables the others.
+
+### Bad rows never take everything down
+
+Rows are validated before compilation. An invalid name, a protected header (`content-length`), or a value containing CR/LF is skipped and reported inline, while the rest of the configuration keeps working. If Chrome still rejects a batch, the service worker bisects it, keeps the valid rules and lists the rejected ones in the banner.
+
+### Backups
+
+Deleting a profile, resetting, importing and restoring all write a snapshot first (`headerProfilesBackups`, last 5, in `chrome.storage.local`). Menu → **Restore last backup** rolls back; restoring backs up the current state too.
+
+### Floating tools
+
+Drawer → **Floating tools** adds a small page button: click to pause/resume, right-click to open the dashboard. The content script is injected on http(s) pages and does nothing until the setting is on.
+
+## How it works
+
+```
+dashboard / popup  ──writes──▶  chrome.storage.local (single source of truth, revisioned)
+       ▲                              │ onChanged (debounced 120ms, serialised)
+       │ adopts newer revision        ▼
+       └────────────  service worker → rule-compiler.compile() → declarativeNetRequest.updateDynamicRules()
+                                                     │
+                                                     └→ chrome.storage.session status → badge + banner
+```
+
+- `rule-compiler.js` is shared by the service worker, the dashboard and the unit tests; it owns the state shape, normalisation, validation and DNR compilation.
+- Every write bumps `revision`; other surfaces adopt a newer revision and restore focus/caret.
+- Rule updates are serialised and debounced; a failed batch is bisected so one bad rule cannot disable the rest.
+
+## Limits
+
+| Item | Limit |
+| --- | --- |
+| Profiles | 20 |
+| Header rows per profile | 200 |
+| URL filters per profile | 100 |
+| Compiled rules | 900 (Chrome allows 5000; margin left for future features) |
+
+Arrays are capped by `normalizeState`; imports and older payloads are upgraded to the current state version.
+
+## Development
+
+```bash
+npm run check     # static checks: manifest/version sync, JS syntax, asset refs, CSS braces
+npm test          # unit tests (node:test) for the shared compiler/normaliser
+npm run smoke     # headless Chrome render check of dashboard.html (needs Chrome; CHROME_BIN to override)
+npm run package   # dist/header-profiles-<version>.zip for the Web Store
+```
+
+No dependencies, no build step, no lockfile. `npm run check` runs in CI (`.github/workflows/ci.yml`).
+
+## Troubleshooting
+
+- **Header not applied** → refresh the tab; then check the banner/`Test my headers` for rejected rows.
+- **Badge shows `!`** → Chrome rejected at least one rule; open the dashboard and click `Review`.
+- **Nothing happens after clicking Enable** → some other profile has “Always stay on”, or the active profile has no enabled header rows.
+- **Popup closed before a change landed** → changes are written synchronously on input; if you still see staleness, another window is newer (the banner shows a sync toast).
 
 ## Permissions
 
-- `declarativeNetRequest`: modifies request headers using Manifest V3 rules.
-- `storage`: persists profiles locally.
-- `<all_urls>` host access: lets enabled rules apply to requested hosts. Use URL filters to narrow the scope.
+- `declarativeNetRequest` – modify request headers.
+- `storage` – persist profiles and rule status locally.
+- `<all_urls>` – lets rules apply to the hosts you configure; narrow it with URL filters.
 
-No page content is read and no configuration data leaves the browser.
+No configuration data leaves the browser.

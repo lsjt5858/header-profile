@@ -2,3 +2,4 @@
 output/playwright/
 .DS_Store
 .memsearch/
+dist/
