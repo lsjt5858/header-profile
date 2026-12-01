@@ -68,6 +68,12 @@
               <button type="button" role="menuitem" data-menu-action="test">⚗ 测试我的请求头</button>
               <button type="button" role="menuitem" data-menu-action="reload">⟳ 刷新页面</button>
               <button type="button" role="menuitem" data-menu-action="shortcuts">⌨ 键盘快捷键</button>
+              <button type="button" role="menuitemcheckbox" data-menu-action="mask-values">□ 隐藏请求头值</button>
+              <button type="button" role="menuitemcheckbox" data-menu-action="sync">□ 同步到其他设备</button>
+              <hr>
+              <button type="button" role="menuitem" data-menu-action="enable-all">启用全部请求头</button>
+              <button type="button" role="menuitem" data-menu-action="disable-all">停用全部请求头</button>
+              <button type="button" role="menuitem" data-menu-action="clear-headers">清空当前配置的请求头</button>
               <hr>
               <button type="button" role="menuitemcheckbox" data-menu-action="always-enabled">□ 始终保持启用</button>
               <button type="button" role="menuitem" data-menu-action="delete">× 删除配置</button>
@@ -76,6 +82,7 @@
               <button type="button" role="menuitem" data-menu-action="restore">↺ 恢复上次备份</button>
               <hr>
               <button type="button" role="menuitem" data-menu-action="export">导出配置</button>
+              <button type="button" role="menuitem" data-menu-action="export-redacted">导出配置（值脱敏）</button>
               <button type="button" role="menuitem" data-menu-action="reset">全部重置</button>
             </div>
           </div>
@@ -96,6 +103,9 @@
           </div>
 
           <div id="headersContent">
+            <div class="header-search-wrap">
+              <input id="headerSearchInput" type="search" placeholder="搜索请求头名称、值或备注" aria-label="搜索请求头">
+            </div>
             <div id="headersList" class="headers-list"></div>
             <button id="addHeaderButton" class="add-header-button" type="button">
               <span class="large-plus">＋</span>
@@ -148,6 +158,7 @@
       <button type="button" role="menuitemcheckbox" data-profile-action="auto">□ 按 URL 过滤自动生效</button>
       <button type="button" role="menuitem" data-profile-action="add">▣ 添加配置</button>
       <button type="button" role="menuitem" data-profile-action="clone">▣ 克隆配置</button>
+      <button type="button" role="menuitem" data-profile-action="rename">✎ 重命名配置</button>
       <button type="button" role="menuitem" data-profile-action="delete">× 删除配置</button>
       <hr>
       <button type="button" role="menuitem" data-profile-action="down">↓ 下移</button>
@@ -166,6 +177,8 @@
       <hr>
       <button type="button" role="menuitemcheckbox" data-header-action="append">□ 追加而不是覆盖</button>
       <button type="button" role="menuitemcheckbox" data-header-action="remove">⊖ 删除而不是覆盖</button>
+      <hr>
+      <button type="button" role="menuitemcheckbox" data-header-action="response">◧ 这是响应头</button>
     </div>
 
     <dialog id="filterDialog" class="modal">
@@ -225,8 +238,10 @@
         <label>请求头名称<input id="editorHeaderName" spellcheck="false"></label>
         <label>请求头值<textarea id="editorHeaderValue" rows="5" spellcheck="false"></textarea></label>
         <label>备注<input id="editorHeaderComment" placeholder="可选备注"></label>
+        <label>作用对象<select id="editorHeaderTarget"><option value="request">请求头</option><option value="response">响应头</option></select></label>
         <label>操作<select id="editorHeaderOperation"><option value="set">覆盖现有值</option><option value="append">追加到现有值</option><option value="remove">删除该请求头</option></select></label>
         <p id="editorOperationHelp" class="operation-help"></p>
+        <p class="scope-hint">值里可用模板：{{uuid}}、{{timestamp}}、{{date}}、{{random}}，每次下发时解析。</p>
         <div class="modal-footer">
           <button class="secondary-button" value="cancel">取消</button>
           <button id="saveHeaderEditorButton" class="primary-button" value="default">保存请求头</button>
@@ -265,6 +280,23 @@
         <div class="modal-footer">
           <button class="secondary-button" value="cancel">取消</button>
           <button id="saveScopeButton" class="primary-button" value="default">应用范围</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="renameDialog" class="modal">
+      <form method="dialog" class="modal-card">
+        <div class="modal-header">
+          <div>
+            <p class="eyebrow">配置</p>
+            <h2>重命名配置</h2>
+          </div>
+          <button class="icon-close" value="cancel" aria-label="取消重命名">×</button>
+        </div>
+        <label class="scope-field">配置名称<input id="renameInput" maxlength="48" spellcheck="false"></label>
+        <div class="modal-footer">
+          <button class="secondary-button" value="cancel">取消</button>
+          <button id="saveRenameButton" class="primary-button" value="default">保存</button>
         </div>
       </form>
     </dialog>

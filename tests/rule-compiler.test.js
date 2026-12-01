@@ -14,7 +14,10 @@ const {
   previewForUrl,
   parseImport,
   migrate,
-  emptyScope
+  emptyScope,
+  resolveValue,
+  resolveTemplates,
+  VALUE_TEMPLATES
 } = globalThis.HeaderRuleCompiler;
 
 function stateClone() {
@@ -190,7 +193,7 @@ test("normalizeState repairs ids, caps arrays and keeps the revision", () => {
     ]
   });
 
-  assert.equal(state.version, 5);
+  assert.equal(state.version, 6);
   assert.equal(state.revision, 42);
   assert.equal(state.activeProfileId, "dup");
   assert.equal(state.settings.showComments, false);
@@ -206,7 +209,7 @@ test("normalizeState falls back to the default state for garbage", () => {
   for (const garbage of [null, undefined, {}, { profiles: [] }, { profiles: "nope" }]) {
     const state = normalizeState(garbage);
     assert.equal(state.profiles.length, DEFAULT_STATE.profiles.length);
-    assert.equal(state.version, 5);
+    assert.equal(state.version, 6);
   }
 });
 
@@ -420,19 +423,19 @@ test("migrate upgrades an old payload to the current state version", () => {
   };
 
   const migrated = migrate(structuredClone(old));
-  assert.equal(migrated.version, 5);
+  assert.equal(migrated.version, 6);
   assert.equal(migrated.profiles[0].autoActivate, false);
   assert.equal(migrated.profiles[0].headers[0].value, "1");
 
   const normalized = normalizeState(structuredClone(old));
-  assert.equal(normalized.version, 5);
+  assert.equal(normalized.version, 6);
   assert.equal(normalized.revision, 7);
   assert.equal(normalized.profiles[0].autoActivate, false);
 });
 
 test("alwaysOn wins over autoActivate when both are set", () => {
   const normalized = normalizeState({
-    version: 5,
+    version: 6,
     globallyEnabled: true,
     profiles: [{ id: "p", name: "both", alwaysOn: true, autoActivate: true, headers: [], filters: [] }]
   });
@@ -473,7 +476,7 @@ test("an empty scope falls back to every resource type and no filters", () => {
 
 test("normalizeState drops invalid scope entries", () => {
   const state = normalizeState({
-    version: 5,
+    version: 6,
     globallyEnabled: true,
     profiles: [{
       id: "p",
@@ -523,7 +526,7 @@ test("scope dedupes before applying the domain cap", () => {
   const repeated = Array.from({ length: 50 }, () => "same.test");
   const extra = Array.from({ length: 10 }, (_, index) => `host${index}.test`);
   const state = normalizeState({
-    version: 5,
+    version: 6,
     globallyEnabled: true,
     profiles: [{
       id: "p",
@@ -565,4 +568,105 @@ test("the URL preview respects excluded domains", () => {
   activeProfile(matching).filters = [{ id: "f", pattern: "||excluded.test", enabled: true }];
   activeProfile(matching).headers = [{ id: "h", name: "x-env", value: "1", enabled: true }];
   assert.equal(previewForUrl(matching, "https://excluded.test/page").headers.length, 1);
+});
+
+test("response headers compile into responseHeaders, not requestHeaders", () => {
+  const state = stateClone();
+  state.globallyEnabled = true;
+  activeProfile(state).headers = [
+    { id: "req", name: "x-tt-env", value: "ppe", enabled: true, target: "request" },
+    { id: "res", name: "x-response", value: "1", enabled: true, target: "response" }
+  ];
+
+  const { rules } = compile(state);
+  assert.deepEqual(rules[0].action.requestHeaders, [{ header: "x-tt-env", operation: "set", value: "ppe" }]);
+  assert.deepEqual(rules[0].action.responseHeaders, [{ header: "x-response", operation: "set", value: "1" }]);
+});
+
+test("append is downgraded for response headers", () => {
+  const state = stateClone();
+  state.globallyEnabled = true;
+  activeProfile(state).headers = [
+    { id: "res", name: "content-language", value: "zh-CN", enabled: true, target: "response", operation: "append" }
+  ];
+
+  const { rules, warnings } = compile(state);
+  assert.deepEqual(rules[0].action.responseHeaders, [
+    { header: "content-language", operation: "set", value: "zh-CN" }
+  ]);
+  assert.ok(warnings.some((entry) => entry.code === "append-unsupported"));
+});
+
+test("value templates are resolved per apply", () => {
+  assert.equal(resolveValue("plain", 1), "plain");
+  assert.equal(resolveValue("{{timestamp}}", 1700000000000), "1700000000000");
+  const localDate = new Date(1700000000000);
+  const pad = (value) => String(value).padStart(2, "0");
+  assert.equal(
+    resolveValue("{{date}}", 1700000000000),
+    `${localDate.getFullYear()}-${pad(localDate.getMonth() + 1)}-${pad(localDate.getDate())}`
+  );
+  assert.match(resolveValue("{{uuid}}", 1), /-/);
+  assert.match(resolveValue("{{random}}", 1), /^[0-9]+$/);
+  assert.equal(VALUE_TEMPLATES.length, 4);
+
+  const state = stateClone();
+  activeProfile(state).headers = [{
+    id: "tpl",
+    name: "x-trace",
+    value: "{{date}}/{{timestamp}}",
+    enabled: true
+  }];
+
+  const resolved = resolveTemplates(state, 1700000000000);
+  const expectedDate = resolveValue("{{date}}", 1700000000000);
+  assert.equal(
+    resolved.profiles.find((profile) => profile.id === state.activeProfileId).headers[0].value,
+    `${expectedDate}/1700000000000`
+  );
+  assert.equal(state.profiles.find((profile) => profile.id === state.activeProfileId).headers[0].value, "{{date}}/{{timestamp}}", "the source state must stay untouched");
+});
+
+test("cross-profile conflicts are reported with the winning profile", () => {
+  const state = stateClone();
+  state.globallyEnabled = true;
+  state.profiles[0].alwaysOn = true;
+  state.profiles[0].headers = [{ id: "a", name: "x-shared", value: "always", enabled: true }];
+  state.profiles[0].filters = [];
+  activeProfile(state).headers = [{ id: "b", name: "x-shared", value: "active", enabled: true }];
+  activeProfile(state).filters = [];
+
+  const { warnings } = compile(state);
+  const conflict = warnings.find((entry) => entry.code === "cross-profile-conflict");
+  assert.ok(conflict);
+  assert.equal(conflict.profileId, state.profiles[0].id);
+  assert.equal(conflict.headerId, "a");
+  assert.equal(conflict.winnerProfileId, state.activeProfileId);
+});
+
+test("profile numbers are stable, unique and normalised", () => {
+  const state = normalizeState({
+    version: 6,
+    globallyEnabled: true,
+    profiles: [
+      { id: "a", name: "A", headers: [], filters: [] },
+      { id: "b", name: "B", headers: [], filters: [] },
+      { id: "c", name: "C", number: 9, headers: [], filters: [] }
+    ]
+  });
+
+  const numbers = state.profiles.map((profile) => profile.number);
+  assert.equal(new Set(numbers).size, numbers.length, "numbers must be unique");
+  assert.equal(state.profiles[2].number, 9, "an explicit non-conflicting number is preserved");
+});
+
+test("mask and sync settings survive normalisation", () => {
+  const state = normalizeState({
+    version: 6,
+    globallyEnabled: false,
+    settings: { maskValues: true, syncEnabled: true },
+    profiles: [{ id: "p", name: "P", headers: [], filters: [] }]
+  });
+  assert.equal(state.settings.maskValues, true);
+  assert.equal(state.settings.syncEnabled, true);
 });

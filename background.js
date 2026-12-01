@@ -3,8 +3,9 @@ importScripts("rule-compiler.js");
 const STORAGE_KEY = "headerProfilesState";
 const STATUS_KEY = "headerProfilesStatus";
 const TAB_SCOPE_KEY = "headerProfilesTabScope";
+const SYNC_KEY = "headerProfilesSync";
 const APPLY_DEBOUNCE_MS = 120;
-const { DEFAULT_STATE, compile, normalizeState } = HeaderRuleCompiler;
+const { DEFAULT_STATE, compile, normalizeState, resolveTemplates } = HeaderRuleCompiler;
 
 let applyTimer = null;
 let applyChain = Promise.resolve();
@@ -80,14 +81,20 @@ async function applyResilient(rules, ruleset = "dynamic") {
     } catch (error) {
       if (batch.length <= 1) {
         const rule = batch[0];
-        const headers = rule?.action?.requestHeaders || [];
+        const entries = [
+          ...(rule?.action?.requestHeaders || []).map((header) => ({ target: "request", header })),
+          ...(rule?.action?.responseHeaders || []).map((header) => ({ target: "response", header }))
+        ];
         // Chrome rejects a whole rule, so a single unsupported header inside a
         // grouped rule used to hide every other header of the same profile.
-        // Split the rule into one rule per header and retry.
-        if (headers.length > 1) {
-          const split = headers.map((header) => ({
+        // Split the rule into one rule per header (request and response) and
+        // retry, carrying only that header's own array.
+        if (entries.length > 1) {
+          const split = entries.map(({ target, header }) => ({
             ...rule,
-            action: { ...rule.action, requestHeaders: [header] }
+            action: target === "response"
+              ? { type: "modifyHeaders", responseHeaders: [header] }
+              : { type: "modifyHeaders", requestHeaders: [header] }
           }));
           await attempt(split);
           return;
@@ -113,11 +120,15 @@ async function applyResilient(rules, ruleset = "dynamic") {
 }
 
 function describeRejected(entry) {
-  const headers = entry.rule?.action?.requestHeaders || [];
+  const requestHeaders = entry.rule?.action?.requestHeaders || [];
+  const responseHeaders = entry.rule?.action?.responseHeaders || [];
   return {
     ruleId: entry.rule?.id ?? null,
     urlFilter: entry.rule?.condition?.urlFilter || "<所有 URL>",
-    headers: headers.map((header) => `${header.header}: ${header.value}`),
+    headers: [
+      ...requestHeaders.map((header) => `请求 ${header.header}: ${header.value ?? ""}`),
+      ...responseHeaders.map((header) => `响应 ${header.header}: ${header.value ?? ""}`)
+    ],
     error: entry.error
   };
 }
@@ -198,7 +209,7 @@ async function runApply(reason) {
       failure = `无法读取标签页限制：${scope.error}`;
     } else {
       ruleset = scope.status === "ok" ? "session" : "dynamic";
-      const compiled = compile(state, { tabIds: scope.status === "ok" ? [scope.tabId] : [] });
+      const compiled = compile(resolveTemplates(state), { tabIds: scope.status === "ok" ? [scope.tabId] : [] });
       warnings = compiled.warnings;
       const result = await applyResilient(compiled.rules, ruleset);
       accepted = result.accepted;
@@ -221,10 +232,111 @@ async function runApply(reason) {
     error: failure
   };
 
+  lastStatus = status;
   await writeStatus(status);
   await updateBadge(status);
   if (!status.ok) console.warn("Header rule application reported problems", status);
   return status;
+}
+
+async function toggleGlobalState() {
+  const state = (await readState()) || normalizeState(DEFAULT_STATE);
+  if (state.settings?.alwaysStayEnabled && state.globallyEnabled) {
+    return { state, locked: true };
+  }
+
+  const next = {
+    ...state,
+    globallyEnabled: !state.globallyEnabled,
+    revision: Math.max(Date.now(), (state.revision || 0) + 1)
+  };
+  await chrome.storage.local.set({ [STORAGE_KEY]: next });
+  return { state: next, locked: false };
+}
+
+async function cycleProfile(direction = 1) {
+  const state = (await readState()) || normalizeState(DEFAULT_STATE);
+  if (state.profiles.length < 2) return { state, unchanged: true };
+
+  const index = state.profiles.findIndex((profile) => profile.id === state.activeProfileId);
+  const nextIndex = ((index < 0 ? 0 : index) + direction + state.profiles.length) % state.profiles.length;
+  const next = {
+    ...state,
+    activeProfileId: state.profiles[nextIndex].id,
+    revision: Math.max(Date.now(), (state.revision || 0) + 1)
+  };
+  await chrome.storage.local.set({ [STORAGE_KEY]: next });
+  return { state: next, unchanged: false };
+}
+
+async function syncFromLocal(state) {
+  if (!state?.settings?.syncEnabled) return;
+  try {
+    const stored = await chrome.storage.sync.get(SYNC_KEY);
+    const remote = stored[SYNC_KEY];
+    // A remote config that is newer must not be overwritten by an older local
+    // one (e.g. right after enabling sync on a second device).
+    if (remote?.state && (remote.revision || 0) > (state.revision || 0)) {
+      await pullFromSync();
+      return;
+    }
+    await pushToSync(state);
+  } catch (error) {
+    console.warn("Unable to reconcile the configuration with sync storage", error);
+  }
+}
+
+const SYNC_MAX_BYTES = 7500;
+let syncTimer = null;
+let lastSyncedPayload = "";
+
+async function pushToSync(state) {
+  if (!state?.settings?.syncEnabled) return;
+
+  const payload = { revision: state.revision || 0, at: Date.now(), state };
+  const serialized = JSON.stringify(payload);
+  // Ignore the timestamp when detecting no-op writes, otherwise every pull
+  // would look like a change and push once more.
+  const fingerprint = JSON.stringify({ revision: payload.revision, state: payload.state });
+
+  // Chrome allows 8 KB per sync item; stay below it and skip no-op writes.
+  if (fingerprint === lastSyncedPayload) return;
+  if (serialized.length > SYNC_MAX_BYTES) {
+    console.warn(`配置过大（${serialized.length} 字节），已跳过跨设备同步（上限 ${SYNC_MAX_BYTES}）`);
+    return;
+  }
+
+  try {
+    await chrome.storage.sync.set({ [SYNC_KEY]: payload });
+    lastSyncedPayload = fingerprint;
+  } catch (error) {
+    console.warn("Unable to push the configuration to sync storage", error);
+  }
+}
+
+function scheduleSyncPush(state) {
+  if (!state?.settings?.syncEnabled) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => void syncFromLocal(state), 1500);
+}
+
+async function pullFromSync() {
+  try {
+    const stored = await chrome.storage.sync.get(SYNC_KEY);
+    const remote = stored[SYNC_KEY];
+    const local = await readState();
+    if (!remote?.state || !local?.settings?.syncEnabled) return;
+    if ((remote.revision || 0) <= (local.revision || 0)) return;
+
+    const next = normalizeState(remote.state);
+    // Keep the remote revision instead of minting a new one: otherwise the
+    // local write would be pushed back as "newer" and two online devices would
+    // chase each other forever.
+    next.revision = Math.max(remote.revision || 0, 0);
+    await chrome.storage.local.set({ [STORAGE_KEY]: next });
+  } catch (error) {
+    console.warn("Unable to read the configuration from sync storage", error);
+  }
 }
 
 /** Debounced + serialised so rapid edits never interleave two rule updates. */
@@ -238,8 +350,13 @@ function scheduleApply(reason) {
 }
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName === "local" && changes[STORAGE_KEY]) scheduleApply("storage");
+  if (areaName === "local" && changes[STORAGE_KEY]) {
+    scheduleApply("storage");
+    const next = changes[STORAGE_KEY].newValue;
+    if (next?.settings?.syncEnabled) scheduleSyncPush(next);
+  }
   if (areaName === "session" && changes[TAB_SCOPE_KEY]) scheduleApply("tab-scope");
+  if (areaName === "sync" && changes[SYNC_KEY]) void pullFromSync();
 });
 
 // Drop the tab restriction when its tab goes away.
@@ -262,29 +379,46 @@ chrome.runtime.onInstalled.addListener(() => {
     .catch((error) => console.error("Unable to initialise request header rules", error));
 });
 
-chrome.runtime.onStartup.addListener(() => scheduleApply("startup"));
+chrome.runtime.onStartup.addListener(() => {
+  scheduleApply("startup");
+  void pullFromSync();
+});
+
+let lastStatus = null;
+
+async function flashLocked() {
+  await chrome.action.setBadgeText({ text: "!" });
+  await chrome.action.setTitle({ title: "已开启“始终保持启用”，无法暂停" });
+  setTimeout(() => {
+    if (lastStatus) void updateBadge(lastStatus);
+  }, 1600);
+}
+
+chrome.commands.onCommand.addListener((command) => {
+  if (command === "cycle-profile") void cycleProfile(1);
+  if (command === "toggle-pause") {
+    void toggleGlobalState().then((result) => {
+      if (result?.locked) void flashLocked();
+    });
+  }
+});
 
 // Re-apply once per service worker boot so a previously failed apply recovers.
 scheduleApply("boot");
+void pullFromSync();
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === "TOGGLE_GLOBAL") {
-    readState()
-      .then(async (state) => {
-        const current = state || normalizeState(DEFAULT_STATE);
-        if (current.settings?.alwaysStayEnabled && current.globallyEnabled) {
-          return { ok: true, state: current, locked: true, appliedRuleCount: compile(current).rules.length };
-        }
+    toggleGlobalState()
+      .then((result) => sendResponse({ ok: true, ...result }))
+      .catch((error) => sendResponse({ ok: false, error: error?.message || String(error) }));
+    return true;
+  }
 
-        const next = {
-          ...current,
-          globallyEnabled: !current.globallyEnabled,
-          revision: Math.max(Date.now(), (current.revision || 0) + 1)
-        };
-        await chrome.storage.local.set({ [STORAGE_KEY]: next });
-        return { ok: true, state: next, locked: false, appliedRuleCount: compile(next).rules.length };
-      })
-      .then((result) => sendResponse(result))
+  if (message?.type === "CYCLE_PROFILE") {
+    const direction = message.direction === -1 ? -1 : 1;
+    cycleProfile(direction)
+      .then((result) => sendResponse({ ok: true, ...result }))
       .catch((error) => sendResponse({ ok: false, error: error?.message || String(error) }));
     return true;
   }

@@ -2,6 +2,7 @@ const STORAGE_KEY = "headerProfilesState";
 const BACKUP_KEY = "headerProfilesBackups";
 const STATUS_KEY = "headerProfilesStatus";
 const TAB_SCOPE_KEY = "headerProfilesTabScope";
+const HISTORY_KEY = "headerProfilesHistory";
 
 const {
   DEFAULT_STATE,
@@ -16,6 +17,7 @@ const {
   normalizeState,
   parseImport,
   previewForUrl,
+  resolveTemplates,
   REQUEST_METHODS,
   SCOPE_RESOURCE_TYPES,
   uid,
@@ -66,6 +68,9 @@ const elements = {
   resourceTypesList: document.querySelector("#resourceTypesList"),
   scopeButton: document.querySelector("#scopeButton"),
   tabScopeButton: document.querySelector("#tabScopeButton"),
+  headerSearchInput: document.querySelector("#headerSearchInput"),
+  renameDialog: document.querySelector("#renameDialog"),
+  renameInput: document.querySelector("#renameInput"),
   headerRowTemplate: document.querySelector("#headerRowTemplate"),
   filterRowTemplate: document.querySelector("#filterRowTemplate")
 };
@@ -79,6 +84,8 @@ let dragCommitted = false;
 let targetTabId = null;
 let tabScope = null;
 let scopeDraft = null;
+let headerQuery = "";
+let renameProfileId = null;
 let filterDraft = [];
 let contextProfileId = null;
 let contextHeaderId = null;
@@ -100,10 +107,6 @@ function getProfile(profileId) {
 
 function getHeader(headerId) {
   return getActiveProfile().headers.find((header) => header.id === headerId);
-}
-
-function getActiveIndex() {
-  return Math.max(0, state.profiles.findIndex((profile) => profile.id === state.activeProfileId));
 }
 
 function isExtensionPage() {
@@ -170,6 +173,44 @@ function snapshotForHistory() {
   undoStack.push(clone(state));
   if (undoStack.length > 60) undoStack.shift();
   redoStack = [];
+  updateHistoryButtons();
+  scheduleHistorySave();
+}
+
+let historyTimer;
+
+function scheduleHistorySave() {
+  if (!isExtensionPage()) return;
+  clearTimeout(historyTimer);
+  historyTimer = setTimeout(() => {
+    let undo = undoStack.slice(-20);
+    let redo = redoStack.slice(-20);
+    let payload = { undo, redo };
+
+    // Chrome's session quota is small on older builds; keep the newest entries
+    // that still fit instead of failing silently.
+    while (JSON.stringify(payload).length > 200000 && undo.length > 1) {
+      undo = undo.slice(1);
+      redo = redo.slice(-5);
+      payload = { undo, redo };
+    }
+
+    chrome.storage.session.set({ [HISTORY_KEY]: payload }).catch((error) => {
+      console.warn("撤销历史保存失败", error);
+    });
+  }, 300);
+}
+
+async function loadHistory() {
+  if (!isExtensionPage()) return;
+  try {
+    const stored = await chrome.storage.session.get(HISTORY_KEY);
+    const history = stored[HISTORY_KEY];
+    if (Array.isArray(history?.undo)) undoStack = history.undo.map((entry) => normalizeState(entry));
+    if (Array.isArray(history?.redo)) redoStack = history.redo.map((entry) => normalizeState(entry));
+  } catch (error) {
+    // History is a convenience; ignore unreadable values.
+  }
   updateHistoryButtons();
 }
 
@@ -372,7 +413,6 @@ function renderAll() {
 }
 
 function renderProfileRail() {
-  const activeIndex = getActiveIndex();
   const activeProfile = getActiveProfile();
   elements.profileRail.replaceChildren();
 
@@ -390,7 +430,7 @@ function renderProfileRail() {
     const circle = document.createElement("span");
     circle.className = "profile-circle";
     circle.style.setProperty("--profile-color", profile.color);
-    circle.textContent = String(index + 1);
+    circle.textContent = String(profile.number);
 
     const status = document.createElement("span");
     const autoOn = profile.autoActivate
@@ -405,7 +445,7 @@ function renderProfileRail() {
     elements.profileRail.append(button);
   });
 
-  elements.activeProfileNumber.textContent = String(activeIndex + 1);
+  elements.activeProfileNumber.textContent = String(activeProfile.number);
   if (elements.profileName.value !== activeProfile.name) elements.profileName.value = activeProfile.name;
 }
 
@@ -424,7 +464,7 @@ function renderDrawerProfileList(query = elements.profileSearchInput.value.trim(
     const circle = document.createElement("span");
     circle.className = "profile-circle";
     circle.style.setProperty("--profile-color", profile.color);
-    circle.textContent = String(index + 1);
+    circle.textContent = String(profile.number);
     const name = document.createElement("span");
     name.className = "drawer-profile-name";
     name.textContent = profile.name;
@@ -455,10 +495,26 @@ function renderHeaderSection() {
   const profile = getActiveProfile();
   elements.headersList.replaceChildren();
 
-  profile.headers.forEach((header) => {
+  const query = headerQuery.trim().toLowerCase();
+  const visible = query
+    ? profile.headers.filter((header) => (
+      header.name.toLowerCase().includes(query)
+      || header.value.toLowerCase().includes(query)
+      || header.comment.toLowerCase().includes(query)
+    ))
+    : profile.headers;
+
+  if (query && visible.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "header-empty";
+    empty.textContent = "没有匹配的请求头";
+    elements.headersList.append(empty);
+  }
+
+  visible.forEach((header) => {
     const row = elements.headerRowTemplate.content.firstElementChild.cloneNode(true);
     row.dataset.headerId = header.id;
-    row.draggable = true;
+    row.draggable = !query;
 
     const enabled = row.querySelector(".header-enabled");
     const name = row.querySelector(".header-name");
@@ -472,12 +528,23 @@ function renderHeaderSection() {
     value.value = removing ? "" : header.value;
     value.maxLength = LIMITS.valueLength;
     value.disabled = removing;
+    value.type = state.settings.maskValues ? "password" : "text";
+    if (state.settings.maskValues) {
+      value.addEventListener("focus", () => {
+        value.type = "text";
+      });
+      value.addEventListener("blur", () => {
+        value.type = "password";
+      });
+    }
     value.placeholder = removing ? "该请求头将被删除" : "请求头值";
     comment.value = header.comment;
     comment.maxLength = LIMITS.commentLength;
     row.classList.toggle("has-comment", state.settings.showComments || header.showComment);
     row.classList.toggle("append-operation", header.operation === "append");
     row.classList.toggle("remove-operation", removing);
+    row.classList.toggle("response-header", header.target === "response");
+    row.dataset.target = header.target === "response" ? "response" : "request";
     value.title = removing
       ? "删除操作：Chrome 会移除该请求头"
       : header.operation === "append" ? "追加操作" : "覆盖操作";
@@ -500,6 +567,11 @@ function renderMenuChecks() {
   const enabledButton = elements.moreMenu.querySelector('[data-menu-action="always-enabled"]');
   if (commentsButton) commentsButton.textContent = `${state.settings.showComments ? "☑" : "□"} 显示备注`;
   if (enabledButton) enabledButton.textContent = `${state.settings.alwaysStayEnabled ? "☑" : "□"} 始终保持启用`;
+  const maskButton = elements.moreMenu.querySelector('[data-menu-action="mask-values"]');
+  if (maskButton) maskButton.textContent = `${state.settings.maskValues ? "☑" : "□"} 隐藏请求头值`;
+  const syncButton = elements.moreMenu.querySelector('[data-menu-action="sync"]');
+  if (syncButton) syncButton.textContent = `${state.settings.syncEnabled ? "☑" : "□"} 同步到其他设备`;
+
   const floatingStatus = document.querySelector('[data-drawer-action="floating"] em');
   if (floatingStatus) floatingStatus.textContent = state.settings.floatingTools ? "开" : "关";
 }
@@ -591,6 +663,7 @@ async function restoreLatestBackup() {
     if (reason === "import") return "导入前";
     if (reason === "before-restore") return "恢复前";
     if (reason.startsWith("delete:")) return `删除“${reason.slice(7)}”前`;
+    if (reason.startsWith("clear:")) return `清空“${reason.slice(6)}”前`;
     return reason;
   })();
   const confirmed = await askConfirm({
@@ -608,14 +681,68 @@ async function restoreLatestBackup() {
   showToast("备份已恢复");
 }
 
+function openRenameProfile(profileId) {
+  const profile = getProfile(profileId);
+  if (!profile) return;
+  renameProfileId = profileId;
+  elements.renameInput.value = profile.name;
+  if (elements.renameDialog.open) elements.renameDialog.close();
+  elements.renameDialog.showModal();
+  elements.renameInput.select();
+}
+
+function saveRenameProfile() {
+  const profile = getProfile(renameProfileId);
+  if (!profile) return;
+  const name = elements.renameInput.value.trim();
+  if (!name) {
+    showToast("配置名称不能为空", true);
+    return;
+  }
+
+  snapshotForHistory();
+  profile.name = name.slice(0, LIMITS.profileNameLength);
+  elements.renameDialog.close();
+  renderAll();
+  saveNow();
+}
+
+async function clearActiveHeaders() {
+  const profile = getActiveProfile();
+  if (profile.headers.length === 0) {
+    showToast("当前配置没有请求头", true);
+    return;
+  }
+
+  const confirmed = await askConfirm({
+    title: `清空“${profile.name}”的请求头？`,
+    body: `将删除 ${profile.headers.length} 行请求头。会先自动备份，可恢复。`,
+    accept: "清空"
+  });
+  if (!confirmed) return;
+
+  await backupState(`clear:${profile.name}`);
+  snapshotForHistory();
+  profile.headers = [];
+  renderAll();
+  saveNow();
+  showToast("已清空当前配置的请求头");
+}
+
+function resetHeaderSearch() {
+  headerQuery = "";
+  if (elements.headerSearchInput) elements.headerSearchInput.value = "";
+}
+
 function addHeader() {
+  resetHeaderSearch();
   if (getActiveProfile().headers.length >= LIMITS.headers) {
     showToast(`一个配置最多 ${LIMITS.headers} 行请求头`, true);
     return;
   }
 
   snapshotForHistory();
-  const header = { id: uid("header"), name: "", value: "", enabled: true, operation: "set", comment: "", showComment: false };
+  const header = { id: uid("header"), name: "", value: "", enabled: true, operation: "set", target: "request", comment: "", showComment: false };
   getActiveProfile().headers.push(header);
   renderHeaderSection();
   const input = elements.headersList.querySelector(`[data-header-id="${CSS.escape(header.id)}"] .header-name`);
@@ -624,22 +751,25 @@ function addHeader() {
 }
 
 function addProfile(sourceProfile = null) {
+  resetHeaderSearch();
   if (state.profiles.length >= LIMITS.profiles) {
     showToast(`最多支持 ${LIMITS.profiles} 个配置`, true);
     return;
   }
 
   snapshotForHistory();
-  const profileNumber = state.profiles.length + 1;
+  const profileNumber = Math.max(0, ...state.profiles.map((profile) => profile.number)) + 1;
   const newProfile = sourceProfile ? {
     ...clone(sourceProfile),
     id: uid("profile"),
+    number: Math.max(0, ...state.profiles.map((profile) => profile.number)) + 1,
     name: `${sourceProfile.name} 副本`.slice(0, LIMITS.profileNameLength),
     alwaysOn: false,
     headers: sourceProfile.headers.map((header) => ({ ...clone(header), id: uid("header") })),
     filters: sourceProfile.filters.map((filter) => ({ ...clone(filter), id: uid("filter") }))
   } : {
     id: uid("profile"),
+    number: profileNumber,
     name: `配置 ${profileNumber}`,
     color: PROFILE_COLORS[(profileNumber - 1) % PROFILE_COLORS.length],
     alwaysOn: false,
@@ -696,6 +826,7 @@ async function resetEverything() {
   if (!confirmed) return;
 
   await backupState("reset");
+  resetHeaderSearch();
   snapshotForHistory();
   state = normalizeState(DEFAULT_STATE);
   renderAll();
@@ -748,15 +879,26 @@ function toggleGlobalState() {
   saveNow();
 }
 
-function exportConfiguration() {
-  const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+function exportConfiguration({ redact = false } = {}) {
+  const payload = clone(state);
+  if (redact) {
+    payload.redacted = true;
+    for (const profile of payload.profiles) {
+      for (const header of profile.headers) {
+        if (header.operation !== "remove" && header.value) header.value = "***";
+        if (header.comment) header.comment = "***";
+      }
+    }
+  }
+
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = "header-profiles.json";
+  anchor.download = redact ? "header-profiles-redacted.json" : "header-profiles.json";
   anchor.click();
   URL.revokeObjectURL(url);
-  showToast("配置已导出");
+  showToast(redact ? "配置已导出（值已脱敏）" : "配置已导出");
 }
 
 function undo() {
@@ -765,6 +907,7 @@ function undo() {
   state = undoStack.pop();
   renderAll();
   saveNow();
+  scheduleHistorySave();
 }
 
 function redo() {
@@ -773,6 +916,7 @@ function redo() {
   state = redoStack.pop();
   renderAll();
   saveNow();
+  scheduleHistorySave();
 }
 
 function openDrawer() {
@@ -849,7 +993,10 @@ function openHeaderContextMenu(headerId, x, y) {
   const appendButton = elements.headerContextMenu.querySelector('[data-header-action="append"]');
   const removeButton = elements.headerContextMenu.querySelector('[data-header-action="remove"]');
   const onlyButton = elements.headerContextMenu.querySelector('[data-header-action="only"]');
+  const responseButton = elements.headerContextMenu.querySelector('[data-header-action="response"]');
   removeButton.textContent = `${header.operation === "remove" ? "☑" : "□"} 删除而不是覆盖`;
+  const isResponse = header.target === "response";
+  responseButton.textContent = `${isResponse ? "☑" : "□"} 这是响应头`;
   const name = header.name.trim().toLowerCase();
   const sameName = name
     ? getActiveProfile().headers.filter((item) => item.id !== header.id && item.name.trim().toLowerCase() === name)
@@ -858,8 +1005,10 @@ function openHeaderContextMenu(headerId, x, y) {
   onlyButton.title = onlyButton.disabled ? "没有其它行使用该请求头名称" : "";
   commentButton.textContent = `${header.showComment ? "☑" : "□"} 显示备注`;
   appendButton.textContent = `${header.operation === "append" ? "☑" : "□"} 追加而不是覆盖`;
-  appendButton.disabled = !canAppendHeader(header.name);
-  appendButton.title = appendButton.disabled ? "Chrome 不允许对该请求头使用追加" : "";
+  appendButton.disabled = isResponse || !canAppendHeader(header.name);
+  appendButton.title = appendButton.disabled
+    ? isResponse ? "响应头不支持追加" : "Chrome 不允许对该请求头使用追加"
+    : "";
   elements.headerContextMenu.querySelector('[data-header-action="up"]').disabled = index === 0;
   elements.headerContextMenu.querySelector('[data-header-action="down"]').disabled = index === getActiveProfile().headers.length - 1;
   elements.profileContextMenu.hidden = true;
@@ -1144,7 +1293,7 @@ function renderUrlPreview(url, output) {
     return;
   }
 
-  const preview = previewForUrl(state, url, {
+  const preview = previewForUrl(resolveTemplates(state), url, {
     tabIds: Number.isFinite(tabScope?.tabId) ? [tabScope.tabId] : []
   });
   const summary = document.createElement("p");
@@ -1175,7 +1324,7 @@ function renderUrlPreview(url, output) {
   table.className = "preview-table";
   const head = document.createElement("thead");
   const headRow = document.createElement("tr");
-  for (const label of ["请求头", "操作", "值"]) {
+  for (const label of ["类型", "请求头", "操作", "值"]) {
     const cell = document.createElement("th");
     cell.textContent = label;
     headRow.append(cell);
@@ -1185,13 +1334,17 @@ function renderUrlPreview(url, output) {
   const body = document.createElement("tbody");
   for (const header of preview.headers) {
     const row = document.createElement("tr");
+    const target = document.createElement("td");
+    target.textContent = header.target === "response" ? "响应" : "请求";
     const name = document.createElement("td");
     name.textContent = header.header;
     const operation = document.createElement("td");
     operation.textContent = header.operation;
     const value = document.createElement("td");
-    value.textContent = header.operation === "remove" ? "—" : header.value;
-    row.append(name, operation, value);
+    value.textContent = header.operation === "remove"
+      ? "—"
+      : state.settings.maskValues ? "••••••" : header.value;
+    row.append(target, name, operation, value);
     body.append(row);
   }
   table.append(head, body);
@@ -1200,8 +1353,19 @@ function renderUrlPreview(url, output) {
   const details = document.createElement("details");
   const label = document.createElement("summary");
   label.textContent = `命中的规则（${preview.rules.length}）`;
+  const redact = (rule) => {
+    if (!state.settings.maskValues) return rule;
+    const action = { ...rule.action };
+    for (const key of ["requestHeaders", "responseHeaders"]) {
+      if (Array.isArray(action[key])) {
+        action[key] = action[key].map((header) => ({ ...header, value: header.value ? "***" : header.value }));
+      }
+    }
+    return { ...rule, action };
+  };
+
   const raw = document.createElement("pre");
-  raw.textContent = JSON.stringify(preview.rules, null, 2);
+  raw.textContent = JSON.stringify(preview.rules.map(redact), null, 2);
   details.append(label, raw);
   output.append(details);
 
@@ -1255,26 +1419,61 @@ async function showRuleTest() {
   setTimeout(() => input.focus(), 50);
 }
 
-function showShortcuts() {
+async function showShortcuts() {
   const box = document.createElement("div");
-  box.innerHTML = "<p><kbd>⌘/Ctrl Z</kbd> 撤销</p><p><kbd>⌘/Ctrl ⇧ Z</kbd> 重做</p><p><kbd>Esc</kbd> 关闭菜单或对话框</p><p><kbd>右键</kbd> 配置操作</p>";
+  const rows = [
+    ["⌘/Ctrl Z", "撤销"],
+    ["⌘/Ctrl ⇧ Z", "重做"],
+    ["Esc", "关闭菜单或对话框"],
+    ["右键", "配置 / 请求头操作"]
+  ];
+
+  if (isExtensionPage() && chrome.commands?.getAll) {
+    try {
+      const commands = await chrome.commands.getAll();
+      for (const command of commands) {
+        if (command.shortcut) rows.push([command.shortcut, command.description || command.name]);
+      }
+    } catch (error) {
+      // Fall back to the default bindings below.
+    }
+  }
+
+  if (rows.every(([key]) => !key.includes("Alt"))) {
+    rows.push(["Alt+Shift+P", "切换到下一个配置（全局）"]);
+    rows.push(["Alt+Shift+O", "暂停 / 恢复全部修改（全局）"]);
+  }
+
+  for (const [key, label] of rows) {
+    const line = document.createElement("p");
+    const kbd = document.createElement("kbd");
+    kbd.textContent = key;
+    line.append(kbd, document.createTextNode(` ${label}`));
+    box.append(line);
+  }
+
   showFeatureDialog("键盘快捷键", box);
 }
 
 function updateEditorOperationHelp() {
   const name = document.querySelector("#editorHeaderName").value;
   const select = document.querySelector("#editorHeaderOperation");
+  const target = document.querySelector("#editorHeaderTarget").value;
   const appendOption = select.querySelector('option[value="append"]');
-  const allowed = canAppendHeader(name);
+  const allowed = target === "request" && canAppendHeader(name);
   appendOption.disabled = !allowed;
 
   let help;
   if (select.value === "remove") {
-    help = "Chrome 会从匹配的请求中删除该请求头，值会被忽略。";
+    help = target === "response"
+      ? "Chrome 会从匹配的响应中移除该响应头，值会被忽略。"
+      : "Chrome 会从匹配的请求中删除该请求头，值会被忽略。";
   } else if (select.value === "append") {
     help = "Chrome 会把该值追加到现有请求头后面。";
   } else if (allowed) {
     help = "覆盖会替换原值；该请求头也支持追加。";
+  } else if (target === "response") {
+    help = "响应头只支持覆盖或删除，不支持追加。";
   } else {
     help = "该请求头不支持追加，Chrome 只允许对少量请求头追加。";
   }
@@ -1292,6 +1491,7 @@ function openHeaderEditor(headerId) {
   document.querySelector("#editorHeaderValue").value = header.value;
   document.querySelector("#editorHeaderComment").value = header.comment;
   document.querySelector("#editorHeaderOperation").value = header.operation;
+  document.querySelector("#editorHeaderTarget").value = header.target === "response" ? "response" : "request";
   updateEditorOperationHelp();
   elements.headerEditorDialog.showModal();
 }
@@ -1299,6 +1499,7 @@ function openHeaderEditor(headerId) {
 elements.profileRail.addEventListener("click", (event) => {
   const button = event.target.closest(".rail-profile");
   if (!button || button.dataset.profileId === state.activeProfileId) return;
+  resetHeaderSearch();
   snapshotForHistory();
   state.activeProfileId = button.dataset.profileId;
   renderAll();
@@ -1395,6 +1596,10 @@ elements.headersList.addEventListener("pointerdown", (event) => {
 });
 
 elements.headersList.addEventListener("dragstart", (event) => {
+  if (headerQuery.trim()) {
+    event.preventDefault();
+    return;
+  }
   const row = event.target.closest(".header-row");
   if (!row) return;
   draggedHeaderId = row.dataset.headerId;
@@ -1458,10 +1663,17 @@ elements.redoButton.addEventListener("click", redo);
 
 elements.profileSearchInput.addEventListener("input", () => renderDrawerProfileList());
 
+elements.headerSearchInput.addEventListener("input", () => {
+  headerQuery = elements.headerSearchInput.value;
+  renderHeaderSection();
+  applyRowIssues();
+});
+
 elements.drawerProfileList.addEventListener("click", (event) => {
   const button = event.target.closest(".drawer-profile-item");
   if (!button) return;
   if (button.dataset.profileId !== state.activeProfileId) {
+    resetHeaderSearch();
     snapshotForHistory();
     state.activeProfileId = button.dataset.profileId;
     renderAll();
@@ -1531,6 +1743,7 @@ elements.profileContextMenu.addEventListener("click", (event) => {
   }
   if (action === "add") addProfile();
   if (action === "clone") addProfile(profile);
+  if (action === "rename") openRenameProfile(profile.id);
   if (action === "delete") void deleteProfile(profile.id);
   if (action === "up") moveProfile(profile.id, -1);
   if (action === "down") moveProfile(profile.id, 1);
@@ -1587,6 +1800,13 @@ elements.headerContextMenu.addEventListener("click", (event) => {
     renderAll();
     saveNow();
   }
+  if (action === "response") {
+    snapshotForHistory();
+    header.target = header.target === "response" ? "request" : "response";
+    if (header.target === "response" && header.operation === "append") header.operation = "set";
+    renderAll();
+    saveNow();
+  }
 });
 
 document.querySelector("#collapseButton").addEventListener("click", (event) => {
@@ -1618,6 +1838,17 @@ elements.tabScopeButton.addEventListener("click", () => void toggleTabScope());
 document.querySelector("#saveScopeButton").addEventListener("click", (event) => {
   event.preventDefault();
   saveScope();
+});
+
+document.querySelector("#saveRenameButton").addEventListener("click", (event) => {
+  event.preventDefault();
+  saveRenameProfile();
+});
+
+elements.renameInput.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  saveRenameProfile();
 });
 
 document.querySelector("#addFilterButton").addEventListener("click", () => {
@@ -1726,7 +1957,37 @@ elements.moreMenu.addEventListener("click", (event) => {
     renderAll();
     saveNow();
   }
+  if (action === "mask-values") {
+    snapshotForHistory();
+    state.settings.maskValues = !state.settings.maskValues;
+    renderAll();
+    saveNow();
+  }
+  if (action === "sync") {
+    if (!state.settings.syncEnabled) {
+      const size = JSON.stringify(state).length;
+      if (size > 7500) {
+        showToast(`配置过大（约 ${size} 字节），超过跨设备同步上限 7.5 KB`, true);
+        return;
+      }
+    }
+    snapshotForHistory();
+    state.settings.syncEnabled = !state.settings.syncEnabled;
+    renderAll();
+    saveNow();
+    showToast(state.settings.syncEnabled ? "已开启跨设备同步（修改后自动上传）" : "已关闭跨设备同步");
+  }
+  if (action === "enable-all" || action === "disable-all") {
+    snapshotForHistory();
+    const profile = getActiveProfile();
+    for (const header of profile.headers) header.enabled = action === "enable-all";
+    renderAll();
+    saveNow();
+    showToast(action === "enable-all" ? "已启用全部请求头" : "已停用全部请求头");
+  }
+  if (action === "clear-headers") void clearActiveHeaders();
   if (action === "export") exportConfiguration();
+  if (action === "export-redacted") exportConfiguration({ redact: true });
   if (action === "import") elements.importInput.click();
   if (action === "duplicate") addProfile(getActiveProfile());
   if (action === "delete") void deleteActiveProfile();
@@ -1736,6 +1997,7 @@ elements.moreMenu.addEventListener("click", (event) => {
 
 document.querySelector("#editorHeaderName").addEventListener("input", updateEditorOperationHelp);
 document.querySelector("#editorHeaderOperation").addEventListener("change", updateEditorOperationHelp);
+document.querySelector("#editorHeaderTarget").addEventListener("change", updateEditorOperationHelp);
 
 document.querySelector("#saveHeaderEditorButton").addEventListener("click", (event) => {
   event.preventDefault();
@@ -1755,9 +2017,11 @@ document.querySelector("#saveHeaderEditorButton").addEventListener("click", (eve
   header.value = document.querySelector("#editorHeaderValue").value;
   header.comment = document.querySelector("#editorHeaderComment").value;
   const operation = document.querySelector("#editorHeaderOperation").value;
+  const target = document.querySelector("#editorHeaderTarget").value === "response" ? "response" : "request";
+  header.target = target;
   header.operation = operation === "remove"
     ? "remove"
-    : operation === "append" && canAppendHeader(name) ? "append" : "set";
+    : operation === "append" && target === "request" && canAppendHeader(name) ? "append" : "set";
   header.showComment = header.showComment || Boolean(header.comment);
   elements.headerEditorDialog.close();
   renderHeaderSection();
@@ -1773,7 +2037,7 @@ elements.importInput.addEventListener("change", async () => {
   if (!file) return;
 
   try {
-    const { state: imported, source, skippedFilters } = parseImport(await file.text());
+    const { state: imported, source, skippedFilters, redacted } = parseImport(await file.text());
     const sourceLabel = source === "modheader"
       ? "ModHeader 导出"
       : source === "curl"
@@ -1783,6 +2047,7 @@ elements.importInput.addEventListener("change", async () => {
     const notes = [`检测到${sourceLabel}，将替换当前 ${state.profiles.length} 个配置。`];
     if (!imported.globallyEnabled) notes.push("导入后会保持暂停状态。");
     if (skippedFilters > 0) notes.push(`${skippedFilters} 个正则过滤无法转换为 Chrome URL 过滤，已跳过。`);
+    if (redacted) notes.push("该文件是脱敏导出，值需要在导入后重新填写。");
     notes.push("会先自动备份。");
 
     const confirmed = await askConfirm({
@@ -1794,6 +2059,7 @@ elements.importInput.addEventListener("change", async () => {
     if (!confirmed) return;
 
     await backupState("import");
+    resetHeaderSearch();
     snapshotForHistory();
     state = imported;
     renderAll();
@@ -1828,7 +2094,7 @@ loadState()
     state = loadedState;
     watchStorage();
     void rememberTargetTab();
-    renderAll();
+    void loadHistory().then(() => renderAll());
     readTabScope().then((scope) => {
       tabScope = scope;
       renderTabScope();

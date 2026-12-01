@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Header Profiles",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "创建可切换的请求头配置：URL 过滤、按域名自动生效、请求范围限定。",
   "minimum_chrome_version": "102",
   "permissions": [
@@ -42,5 +42,19 @@
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
-  "options_page": "dashboard.html"
+  "options_page": "dashboard.html",
+  "commands": {
+    "cycle-profile": {
+      "suggested_key": {
+        "default": "Alt+Shift+P"
+      },
+      "description": "切换到下一个配置"
+    },
+    "toggle-pause": {
+      "suggested_key": {
+        "default": "Alt+Shift+O"
+      },
+      "description": "暂停或恢复全部请求头"
+    }
+  }
 }

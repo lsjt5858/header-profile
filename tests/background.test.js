@@ -31,34 +31,6 @@ function readKey(store, key) {
 global.importScripts = () => require("../rule-compiler.js");
 
 global.chrome = {
-  storage: {
-    local: {
-      async get(key) {
-        return readKey(storage, key);
-      },
-      async set(values) {
-        const changes = {};
-        for (const [key, value] of Object.entries(values)) {
-          changes[key] = { oldValue: storage[key], newValue: value };
-        }
-        Object.assign(storage, values);
-        emitChanges(changes);
-      }
-    },
-    session: {
-      async get(key) {
-        return readKey(session, key);
-      },
-      async set(values) {
-        Object.assign(session, values);
-      }
-    },
-    onChanged: {
-      addListener(listener) {
-        changeListeners.push(listener);
-      }
-    }
-  },
   runtime: {
     onInstalled: { addListener() {} },
     onStartup: { addListener() {} },
@@ -87,6 +59,33 @@ global.chrome = {
   tabs: {
     async create() {},
     onRemoved: { addListener() {} }
+  },
+  commands: {
+    onCommand: { addListener() {} }
+  },
+  storage: {
+    local: {
+      async get(key) { return readKey(storage, key); },
+      async set(values) {
+        const changes = {};
+        for (const [key, value] of Object.entries(values)) {
+          changes[key] = { oldValue: storage[key], newValue: value };
+        }
+        Object.assign(storage, values);
+        emitChanges(changes);
+      }
+    },
+    session: {
+      async get(key) { return readKey(session, key); },
+      async set(values) { Object.assign(session, values); }
+    },
+    sync: {
+      async get(key) { return {}; },
+      async set() {}
+    },
+    onChanged: {
+      addListener(listener) { changeListeners.push(listener); }
+    }
   }
 };
 
@@ -124,6 +123,10 @@ function validateAndCopy(addRules, ruleset) {
     (rule.action?.requestHeaders || []).some((header) => header.header === "x-poison")
   );
   if (poison) throw new Error("Rule with id 0 specifies a request header Chrome cannot modify");
+  const badResponse = addRules.find((rule) =>
+    (rule.action?.responseHeaders || []).some((header) => header.header === "x-bad-response")
+  );
+  if (badResponse) throw new Error("Response header x-bad-response cannot be modified");
   if (ruleset === "dynamic") {
     // Chrome rejects tabIds on dynamic rules; mirror that so the test cannot
     // pass with the invalid shape again.
@@ -149,7 +152,7 @@ test("a rejected rule is removed on its own and reported", async () => {
   assert.equal(status.ok, false);
   assert.equal(status.appliedRuleCount, 1);
   assert.equal(status.rejected.length, 1);
-  assert.deepEqual(status.rejected[0].headers, ["x-poison: boom"]);
+  assert.deepEqual(status.rejected[0].headers, ["请求 x-poison: boom"]);
   assert.match(status.rejected[0].error, /cannot modify/);
 
   assert.equal(badge.text, "!");
@@ -219,4 +222,103 @@ test("tab scope is applied to every rule and cleared again", async () => {
   for (const rule of dynamicRules) {
     assert.equal(rule.condition.tabIds, undefined);
   }
+});
+
+test("template values are resolved before rules are published", async () => {
+  storage.headerProfilesState = normalizeState({
+    version: 6,
+    revision: Date.now(),
+    globallyEnabled: true,
+    activeProfileId: "tpl",
+    settings: { alwaysStayEnabled: false, showComments: false, floatingTools: false, maskValues: false, syncEnabled: false },
+    profiles: [{
+      id: "tpl",
+      number: 1,
+      name: "Tpl",
+      headers: [{ id: "h", name: "x-trace", value: "{{timestamp}}", enabled: true }],
+      filters: []
+    }]
+  });
+  emitChanges({ headerProfilesState: { newValue: storage.headerProfilesState } });
+  await sleep(450);
+
+  const value = dynamicRules[0].action.requestHeaders[0].value;
+  assert.match(String(value), /^\d{10,}$/, "the template must be replaced with a real timestamp");
+});
+
+test("CYCLE_PROFILE rotates the active profile", async () => {
+  storage.headerProfilesState = normalizeState({
+    version: 6,
+    revision: Date.now(),
+    globallyEnabled: true,
+    activeProfileId: "p1",
+    settings: { alwaysStayEnabled: false, showComments: false, floatingTools: false, maskValues: false, syncEnabled: false },
+    profiles: [
+      { id: "p1", number: 1, name: "P1", headers: [{ id: "a", name: "x-a", value: "1", enabled: true }], filters: [] },
+      { id: "p2", number: 2, name: "P2", headers: [{ id: "b", name: "x-b", value: "2", enabled: true }], filters: [] }
+    ]
+  });
+  emitChanges({ headerProfilesState: { newValue: storage.headerProfilesState } });
+  await sleep(400);
+
+  const handler = messageHandlers[0];
+  const result = await new Promise((resolve) => handler({ type: "CYCLE_PROFILE" }, {}, resolve));
+  assert.equal(result.ok, true);
+  assert.equal(result.state.activeProfileId, "p2");
+  await sleep(400);
+  assert.equal(dynamicRules[0].action.requestHeaders[0].header, "x-b");
+});
+
+test("enabling sync pushes the configuration to sync storage", async () => {
+  let pushed = null;
+  chrome.storage.sync.set = async (values) => {
+    pushed = values;
+  };
+
+  storage.headerProfilesState = normalizeState({
+    version: 6,
+    revision: Date.now(),
+    globallyEnabled: false,
+    activeProfileId: "s1",
+    settings: { alwaysStayEnabled: false, showComments: false, floatingTools: false, maskValues: false, syncEnabled: true },
+    profiles: [{ id: "s1", number: 1, name: "S1", headers: [], filters: [] }]
+  });
+  emitChanges({ headerProfilesState: { newValue: storage.headerProfilesState } });
+  await sleep(1900);
+
+  assert.ok(pushed?.headerProfilesSync, "the worker must write to chrome.storage.sync");
+  assert.equal(pushed.headerProfilesSync.state.profiles[0].name, "S1");
+});
+
+test("a rejected response header does not take the request headers down", async () => {
+  storage.headerProfilesState = normalizeState({
+    version: 6,
+    revision: Date.now(),
+    globallyEnabled: true,
+    activeProfileId: "mix",
+    settings: { alwaysStayEnabled: false, showComments: false, floatingTools: false, maskValues: false, syncEnabled: false },
+    profiles: [{
+      id: "mix",
+      number: 1,
+      name: "Mix",
+      headers: [
+        { id: "r1", name: "x-good-1", value: "a", enabled: true },
+        { id: "r2", name: "x-good-2", value: "b", enabled: true },
+        { id: "bad", name: "x-bad-response", value: "c", enabled: true, target: "response" }
+      ],
+      filters: []
+    }]
+  });
+  emitChanges({ headerProfilesState: { newValue: storage.headerProfilesState } });
+  await sleep(700);
+
+  const names = dynamicRules.flatMap((rule) => [
+    ...(rule.action.requestHeaders || []).map((header) => header.header),
+    ...(rule.action.responseHeaders || []).map((header) => header.header)
+  ]);
+
+  assert.ok(names.includes("x-good-1"));
+  assert.ok(names.includes("x-good-2"));
+  assert.equal(names.includes("x-bad-response"), false);
+  assert.ok(session.headerProfilesStatus.rejected.length >= 1);
 });

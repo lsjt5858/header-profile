@@ -5,7 +5,7 @@
   // declarativeNetRequest compilation. Loaded by the service worker
   // (importScripts), by dashboard.html and by the unit tests.
 
-  const STATE_VERSION = 5;
+  const STATE_VERSION = 6;
 
   const RESOURCE_TYPES = [
     "main_frame",
@@ -77,11 +77,14 @@
     settings: {
       showComments: false,
       alwaysStayEnabled: false,
-      floatingTools: false
+      floatingTools: false,
+      maskValues: false,
+      syncEnabled: false
     },
     profiles: [
       {
         id: "profile-1",
+        number: 1,
         name: "Profile 1",
         color: "#c86400",
         alwaysOn: false,
@@ -92,6 +95,7 @@
       },
       {
         id: "profile-2",
+        number: 2,
         name: "Profile 2",
         color: "#4b4e60",
         alwaysOn: false,
@@ -104,6 +108,7 @@
             value: "ppe_bytehouse",
             enabled: true,
             operation: "set",
+            target: "request",
             comment: "",
             showComment: false
           },
@@ -113,6 +118,7 @@
             value: "qa_bytehouse",
             enabled: false,
             operation: "set",
+            target: "request",
             comment: "",
             showComment: false
           }
@@ -123,6 +129,7 @@
       },
       {
         id: "profile-3",
+        number: 3,
         name: "Profile 3",
         color: "#62dc00",
         alwaysOn: false,
@@ -156,6 +163,7 @@
   function emptyProfile(index) {
     return {
       id: uid("profile"),
+      number: index + 1,
       name: `Profile ${index + 1}`,
       color: PROFILE_COLORS[index % PROFILE_COLORS.length],
       alwaysOn: false,
@@ -208,6 +216,7 @@
       value: String(header?.value ?? "").slice(0, LIMITS.valueLength),
       enabled: header?.enabled !== false,
       operation: header?.operation === "remove" ? "remove" : header?.operation === "append" ? "append" : "set",
+      target: header?.target === "response" ? "response" : "request",
       comment: String(header?.comment ?? "").slice(0, LIMITS.commentLength),
       showComment: header?.showComment === true
     };
@@ -246,7 +255,10 @@
         scope: emptyScope(),
         ...profile
       }))
-    })
+    }),
+    // v6 adds profile.number, header.target and the mask/sync settings; the
+    // normaliser fills every default, so this is an explicit marker only.
+    5: (state) => state
   };
 
   function migrate(value) {
@@ -290,6 +302,7 @@
 
       return {
         id,
+        number: Number.isFinite(profile?.number) && profile.number > 0 ? Math.floor(profile.number) : index + 1,
         name: String(profile?.name || `Profile ${index + 1}`).slice(0, LIMITS.profileNameLength),
         color: String(profile?.color || PROFILE_COLORS[index % PROFILE_COLORS.length]),
         alwaysOn: profile?.alwaysOn === true,
@@ -301,6 +314,14 @@
     });
 
     if (profiles.length === 0) profiles.push(emptyProfile(0));
+
+    // Profile numbers are stable identities shown in the rail; repair duplicates.
+    const usedNumbers = new Set();
+    let nextNumber = Math.max(0, ...profiles.map((profile) => profile.number)) + 1;
+    for (const profile of profiles) {
+      if (usedNumbers.has(profile.number)) profile.number = nextNumber++;
+      usedNumbers.add(profile.number);
+    }
 
     const activeProfileId = profiles.some((profile) => profile.id === migrated?.activeProfileId)
       ? migrated.activeProfileId
@@ -314,7 +335,9 @@
       settings: {
         showComments: migrated?.settings?.showComments === true,
         alwaysStayEnabled: migrated?.settings?.alwaysStayEnabled === true,
-        floatingTools: migrated?.settings?.floatingTools === true
+        floatingTools: migrated?.settings?.floatingTools === true,
+        maskValues: migrated?.settings?.maskValues === true,
+        syncEnabled: migrated?.settings?.syncEnabled === true
       },
       profiles
     };
@@ -390,9 +413,9 @@
    * Later rows win for the same header name (Chrome can only set one value),
    * and every shadowed row is reported so the UI can explain it.
    */
-  function profileRequestHeaders(profile) {
+  function profileHeaderOperations(profile) {
     const warnings = [];
-    const byName = new Map();
+    const byKey = new Map();
 
     for (const header of profile.headers || []) {
       const check = validateHeader(header);
@@ -405,8 +428,9 @@
 
       if (header.enabled === false || !check.ok) continue;
 
-      const key = check.name.toLowerCase();
-      const previous = byName.get(key);
+      const target = header.target === "response" ? "response" : "request";
+      const key = `${target}:${check.name.toLowerCase()}`;
+      const previous = byKey.get(key);
       if (previous) {
         const winner = header.operation === "remove"
           ? `删除了 "${check.name}"`
@@ -419,32 +443,95 @@
         ));
       }
 
-      const appendable = header.operation === "append" && canAppendHeader(check.name);
+      const appendable = target === "request" && header.operation === "append" && canAppendHeader(check.name);
       if (header.operation === "append" && !appendable) {
         warnings.push(issue(
           "append-unsupported",
           "warning",
-          `Chrome 只对少量请求头支持追加，因此 "${check.name}" 会按覆盖处理。`,
+          target === "response"
+            ? `响应头不支持追加，因此 "${check.name}" 会按覆盖处理。`
+            : `Chrome 只对少量请求头支持追加，因此 "${check.name}" 会按覆盖处理。`,
           { profileId: profile.id, headerId: header.id }
         ));
       }
 
-      byName.set(key, {
+      byKey.set(key, {
         header: check,
         source: header,
+        target,
         operation: header.operation === "remove" ? "remove" : appendable ? "append" : "set"
       });
     }
 
-    return {
-      requestHeaders: [...byName.values()].map(({ header, operation }) => (
-        operation === "remove"
-          ? { header: header.name, operation }
-          : { header: header.name, operation, value: header.value }
-      )),
-      warnings
-    };
+    const requestHeaders = [];
+    const responseHeaders = [];
+
+    for (const { header, target, operation } of byKey.values()) {
+      const entry = operation === "remove"
+        ? { header: header.name, operation }
+        : { header: header.name, operation, value: header.value };
+      if (target === "response") responseHeaders.push(entry);
+      else requestHeaders.push(entry);
+    }
+
+    return { requestHeaders, responseHeaders, warnings };
   }
+
+  /**
+   * Warns when two applied profiles fight over the same header name. The later
+   * entry in `ordered` has the higher priority and wins.
+   */
+  function patternsOverlap(left, right) {
+    // A profile without filters applies everywhere, so it always overlaps.
+    if (left.length === 0 || right.length === 0) return true;
+    return left.some((pattern) => right.includes(pattern));
+  }
+
+  function crossProfileWarnings(ordered) {
+    const warnings = [];
+    const winners = new Map();
+
+    for (let index = ordered.length - 1; index >= 0; index -= 1) {
+      const entry = ordered[index];
+      const lists = [["request", entry.requestHeaders], ["response", entry.responseHeaders]];
+
+      for (const [target, list] of lists) {
+        for (const header of list) {
+          const key = `${target}:${header.header.toLowerCase()}`;
+          const winner = winners.get(key);
+          if (!winner) {
+            winners.set(key, { profile: entry.profile, header, patterns: entry.patterns });
+            continue;
+          }
+
+          // Two append rows coexist in DNR; only set/remove shadow each other.
+          if (header.operation === "append" && winner.header.operation === "append") continue;
+          // Non-overlapping URL filters never fight over the same request.
+          if (!patternsOverlap(entry.patterns, winner.patterns)) continue;
+
+          const sourceRow = (entry.profile.headers || []).find((row) => (
+            row.enabled !== false
+            && row.name.trim().toLowerCase() === header.header.toLowerCase()
+            && (row.target === "response" ? "response" : "request") === target
+          ));
+
+          warnings.push(issue(
+            "cross-profile-conflict",
+            "warning",
+            `"${header.header}" 同时出现在“${entry.profile.name}”和“${winner.profile.name}”中；在两者都匹配的请求上，“${entry.profile.name}”这条会被覆盖。`,
+            {
+              profileId: entry.profile.id,
+              headerId: sourceRow?.id,
+              winnerProfileId: winner.profile.id
+            }
+          ));
+        }
+      }
+    }
+
+    return warnings;
+  }
+
 
   function profileFilters(profile) {
     const warnings = [];
@@ -511,10 +598,15 @@
 
     // Validate every profile exactly once so each issue is reported once.
     const prepared = state.profiles.map((profile) => {
-      const headers = profileRequestHeaders(profile);
+      const headers = profileHeaderOperations(profile);
       const filters = profileFilters(profile);
       warnings.push(...headers.warnings, ...filters.warnings);
-      return { profile, requestHeaders: headers.requestHeaders, patterns: filters.patterns };
+      return {
+        profile,
+        requestHeaders: headers.requestHeaders,
+        responseHeaders: headers.responseHeaders,
+        patterns: filters.patterns
+      };
     });
 
     const byId = new Map(prepared.map((entry) => [entry.profile.id, entry]));
@@ -553,11 +645,14 @@
     // then always-on profiles.
     const ordered = [...alwaysOnEntries, ...autoEntries, byId.get(activeProfile.id)].filter(Boolean);
 
+    warnings.push(...crossProfileWarnings(ordered));
+
     const enabled = state.globallyEnabled === true;
     let ruleId = 1000;
 
     ordered.forEach((entry, profileIndex) => {
-      if (!enabled || entry.requestHeaders.length === 0) return;
+      const hasHeaders = entry.requestHeaders.length > 0 || entry.responseHeaders.length > 0;
+      if (!enabled || !hasHeaders) return;
 
       const conditions = entry.patterns.length ? entry.patterns : [null];
       for (const pattern of conditions) {
@@ -565,10 +660,14 @@
           warnings.push(issue("rule-limit", "error", `规则数量达到上限（${LIMITS.rules}），部分过滤组合未下发。`));
           break;
         }
+        const action = { type: "modifyHeaders" };
+        if (entry.requestHeaders.length > 0) action.requestHeaders = entry.requestHeaders;
+        if (entry.responseHeaders.length > 0) action.responseHeaders = entry.responseHeaders;
+
         rules.push({
           id: ruleId++,
           priority: 100 + profileIndex,
-          action: { type: "modifyHeaders", requestHeaders: entry.requestHeaders },
+          action,
           condition: buildCondition(pattern, entry.profile.scope, tabIds)
         });
       }
@@ -662,11 +761,17 @@
     const headers = [];
     const seen = new Set();
     for (const rule of matched) {
-      for (const header of rule.action.requestHeaders) {
-        const key = header.header.toLowerCase();
-        if (seen.has(key)) continue;
-        seen.add(key);
-        headers.push({ ...header, ruleId: rule.id, priority: rule.priority });
+      const lists = [
+        ["request", rule.action.requestHeaders || []],
+        ["response", rule.action.responseHeaders || []]
+      ];
+      for (const [target, list] of lists) {
+        for (const header of list) {
+          const key = `${target}:${header.header.toLowerCase()}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          headers.push({ ...header, target, ruleId: rule.id, priority: rule.priority });
+        }
       }
     }
 
@@ -758,7 +863,12 @@
       || profiles.some((profile) => (profile?.filters || []).some((filter) => typeof filter?.pattern === "string"));
 
     if (looksLikeOurs) {
-      return { state: normalizeState(json), source: "header-profiles", skippedFilters: 0 };
+      return {
+        state: normalizeState(json),
+        source: "header-profiles",
+        skippedFilters: 0,
+        redacted: json?.redacted === true
+      };
     }
 
     let skippedFilters = 0;
@@ -798,6 +908,50 @@
     return { state, source: "modheader", skippedFilters };
   }
 
+  const VALUE_TEMPLATES = ["{{uuid}}", "{{timestamp}}", "{{date}}", "{{random}}"];
+  const TEMPLATE_PATTERN = /\{\{(uuid|timestamp|date|random)\}\}/g;
+
+  /** Replaces {{uuid}} / {{timestamp}} / {{date}} / {{random}} in a value. */
+  function resolveValue(value, now = Date.now()) {
+    const text = String(value ?? "");
+    if (!text.includes("{{")) return text;
+
+    return text.replace(TEMPLATE_PATTERN, (match, token) => {
+      if (token === "uuid") {
+        return root.crypto?.randomUUID
+          ? root.crypto.randomUUID()
+          : `${now}-${Math.random().toString(16).slice(2, 10)}`;
+      }
+      if (token === "timestamp") return String(now);
+      if (token === "date") {
+        const date = new Date(now);
+        const pad = (value) => String(value).padStart(2, "0");
+        return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+      }
+      return String(Math.floor(Math.random() * 1e6));
+    });
+  }
+
+  /**
+   * Returns a copy of the state with template values resolved. Called by the
+   * service worker right before compiling, so each apply gets fresh values.
+   */
+  function resolveTemplates(state, now = Date.now()) {
+    const clone = typeof structuredClone === "function"
+      ? structuredClone(state)
+      : JSON.parse(JSON.stringify(state));
+
+    for (const profile of clone?.profiles || []) {
+      for (const header of profile.headers || []) {
+        if (typeof header.value === "string" && header.value.includes("{{")) {
+          header.value = resolveValue(header.value, now);
+        }
+      }
+    }
+
+    return clone;
+  }
+
   root.HeaderRuleCompiler = {
     STATE_VERSION,
     DEFAULT_STATE,
@@ -825,6 +979,9 @@
     matchesUrl,
     urlFilterToRegExp,
     previewForUrl,
-    parseImport
+    parseImport,
+    resolveValue,
+    resolveTemplates,
+    VALUE_TEMPLATES
   };
 })(globalThis);

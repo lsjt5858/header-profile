@@ -1298,8 +1298,7 @@ button {
   html,
   body {
     width: 100%;
-    min-width: 600px;
-    height: 500px;
+    min-width: 0;
     min-height: 500px;
   }
 
@@ -1943,5 +1942,60 @@ button {
   .chip {
     padding: 3px 8px;
     font-size: 11px;
+  }
+}
+
+/* Header search, response-header marker and empty state. */
+.header-search-wrap {
+  margin: 0 18px 10px;
+}
+
+#headerSearchInput {
+  width: 100%;
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid #3f3f3f;
+  border-radius: 7px;
+  outline: 0;
+  background: #0b0b0d;
+  color: #e6e3e8;
+  font-size: 14px;
+}
+
+#headerSearchInput:focus {
+  border-color: #278adb;
+}
+
+.header-empty {
+  margin: 18px;
+  color: #8a868d;
+  font-size: 14px;
+}
+
+.header-row.response-header .header-name {
+  border-left: 3px solid #9b6cff;
+  padding-left: 6px;
+}
+
+.header-row.response-header .header-value {
+  color: #c9b6ff;
+}
+
+@media (max-width: 520px) {
+  .topbar {
+    padding: 0 8px;
+  }
+
+  .top-actions {
+    gap: 0;
+    overflow-x: auto;
+  }
+
+  .top-button {
+    width: 48px;
+  }
+
+  .profile-name {
+    max-width: 140px;
   }
 }

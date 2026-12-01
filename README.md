@@ -61,6 +61,50 @@ These map directly to Chrome's `excludedRequestDomains`, `requestMethods` and `r
 
 The **This tab only** toggle (available in the toolbar popup) restricts every rule to the tab the popup was opened from. Because Chrome only allows `condition.tabIds` on **session-scoped** rules, the whole set moves to `updateSessionRules` while the restriction is active and back to dynamic rules when it is cleared; the two rule sets are never live at the same time. The restriction lives in `chrome.storage.session` and is dropped automatically when that tab closes.
 
+### Response headers and templates
+
+A header row can target the **response** instead of the request (editor → 作用对象, or the row menu → 这是响应头); response rows are marked with a purple bar. Response headers support set/remove only — append is downgraded to set.
+
+Values may contain templates that are resolved on every apply:
+
+| Token | Result |
+| --- | --- |
+| `{{uuid}}` | fresh UUID |
+| `{{timestamp}}` | epoch milliseconds |
+| `{{date}}` | `YYYY-MM-DD` |
+| `{{random}}` | random integer |
+
+The stored value keeps the token, so the generated value changes on each rule update.
+
+### Hiding values
+
+菜单 → **隐藏请求头值** masks every value in the editor and in the test panel (values are revealed while the field has focus). **导出配置（值脱敏）** writes a copy with `***` instead of values, safe to share.
+
+### Search and bulk actions
+
+Every profile has a search box filtering by header name, value or comment. The menu also has 启用全部 / 停用全部 / 清空当前配置的请求头 (the last one asks for confirmation and backs up first).
+
+### Stable numbers and renaming
+
+Profile numbers are stored (`profile.number`) instead of being the list position, so sorting or deleting never renumbers the rail. Right-click a profile → 重命名配置 renames inactive profiles without switching to them.
+
+### Shortcuts and the floating button
+
+| Shortcut | Action |
+| --- | --- |
+| `Alt+Shift+P` | cycle to the next profile |
+| `Alt+Shift+O` | pause / resume every rule |
+
+The floating page button cycles profiles on click, pauses on Shift+click and opens the dashboard on right-click.
+
+### Sync across devices
+
+菜单 → **同步到其他设备** mirrors the configuration through `chrome.storage.sync`. The newest `revision` wins; a device that has sync disabled never reads it. Chrome limits a sync item to 8 KB, so very large configurations may fail to upload (logged in the service-worker console).
+
+### Conflicts between profiles
+
+When an always-on or auto-activated profile and the active profile set the same header, the higher-priority row wins and the losing row is flagged with a `cross-profile-conflict` warning in the banner.
+
 ### Bad rows never take everything down
 
 Rows are validated before compilation. An invalid name, a protected header (`content-length`), or a value containing CR/LF is skipped and reported inline, while the rest of the configuration keeps working. If Chrome still rejects a batch, the service worker bisects it, keeps the valid rules and lists the rejected ones in the banner.

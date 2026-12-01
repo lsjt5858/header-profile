@@ -289,6 +289,72 @@ npm run smoke → smoke passed
 
 ---
 
+## 11. P2 全量：能力补齐与体验打磨
+
+> 仍然只改工作区，**未提交**。
+
+**11.1 响应头**
+- `header.target = request | response`；编译时拆成 `action.requestHeaders` / `action.responseHeaders`，一条规则可同时携带两者。
+- 响应头只支持 set/remove，append 自动降级为 set 并告警；行内用紫色左边条标识，编辑器新增“作用对象”，右键菜单新增“这是响应头”。
+- 测试面板新增“类型”列；被拒绝规则的状态描述区分请求/响应。
+
+**11.2 值模板**
+- `{{uuid}}` / `{{timestamp}}` / `{{date}}` / `{{random}}`；`resolveTemplates()` 在 service worker **每次下发前**解析，源配置保留模板原文。
+- 预览面板同样解析后再展示；编辑器里给了模板提示。
+
+**11.3 值遮罩与脱敏导出**
+- `settings.maskValues`：行内值变为 password 输入（聚焦时临时可见），测试面板同样掩码；新增“导出配置（值脱敏）”输出 `***`。
+
+**11.4 搜索与批量操作**
+- 请求头搜索框（名称/值/备注），无结果有提示；菜单新增启用全部、停用全部、清空当前配置（确认 + 自动备份）。
+
+**11.5 稳定编号与重命名**
+- `profile.number` 持久化，排序/删除不再导致编号漂移；迁移 v5→v6，重复编号自动修复。
+- 非激活配置可直接“重命名配置”，不必先切换。
+
+**11.6 悬浮球与全局快捷键**
+- 悬浮球：点击切换配置、Shift+点击暂停/恢复、右键打开设置。
+- `chrome.commands`：`Alt+Shift+P` 切下一个配置、`Alt+Shift+O` 暂停/恢复；SW 统一走 `cycleProfile()` / `toggleGlobalState()`。
+
+**11.7 跨设备同步**
+- `settings.syncEnabled` 开关；本地变更推送到 `chrome.storage.sync`，启动/收到远端变更时按 `revision` 拉取较新版本；关闭同步的设备不读取也不写入。
+- 已知限制：Chrome 单条 8 KB 上限，超大会失败（仅控制台告警）。
+
+**11.8 跨配置冲突提示**
+- 两个生效中的配置写同一个 header 时，低优先级那条标记 `cross-profile-conflict` 并说明被哪个配置覆盖（区分请求/响应、取真实行 id）。
+
+**11.9 撤销历史持久化**
+- 撤销/重做栈写入 `chrome.storage.session`（各保留最近 20 条），重开弹窗后仍可撤销；状态读取时统一 `normalizeState`。
+
+**11.10 窄窗口自适应**
+- 移除 ≤800px 媒体查询里的 `min-width: 600px` 锁定；≤520px 下顶栏按钮收窄、操作区可横向滚动，`工作区` 自行滚动。
+
+**11.11 独立审核（只读 subagent）与修复**
+- **BLOCKER** 同步回环：拉取远端后曾把 `revision` 提升为 `Date.now()`，本机写回又被当成“更新”推送，两台设备互相追写。改为**原样保留远端 revision**，并用“state+revision 指纹”去重，避免 pull→push 的二次写入。
+- **BLOCKER** 新设备开启同步会覆盖云端：开启时先读远端，远端更新则**先拉取**，只有远端缺失/更旧才推送。
+- **MAJOR** 同步写放大：每次按键都写 `storage.sync`（120 次/分上限）→ 改为 1.5s 尾随防抖；payload 过大时跳过并在控制台告警。
+- **MAJOR** 8 KB 单条上限：界面会在开启前检查大小并阻止（提示约多少字节），文档同步说明。
+- **MAJOR** 响应头拆分漏洞：二分兜底只统计 `requestHeaders`，拆出的每条规则仍携带全部 `responseHeaders`，一个坏响应头会拖垮整个 profile。改为把请求/响应条目**一起展开**、每条只带自己的数组，并新增“坏响应头不拖垮请求头”的回归测试。
+- **MAJOR** 搜索 + 拖拽：过滤状态下拖拽会把隐藏行排到最前 → 过滤时禁止拖拽。
+- **MAJOR** 搜索 + 新增/导入/重置：新行被过滤条件隐藏、导入后整个列表不可见 → 这些动作以及切换配置时清空搜索框；新建行补 `target: "request"`。
+- **MINOR**：`{{date}}` 改为本地时区；跨配置冲突只在实际可能同时匹配（过滤重叠）且非双 append 时告警并弱化措辞；撤销历史按字节裁剪并等待加载完成；遮罩时原始规则 JSON 一并脱敏；脱敏导出同时清空备注并写入 `redacted: true`，导入时提示重新填值；`Alt+Shift+O` 被“始终保持启用”拦截时徽标闪 `!`；快捷键面板改为读取真实绑定；备份原因补 `clear:`。
+
+**验证**
+```
+npm run check → check passed（含 manifest 1.2.0）
+npm test      → 47 passed（42 compiler + 5 service worker）
+npm run smoke → smoke passed
+```
+无头 Chrome 注入“响应头 + 模板值 + 遮罩”状态：`header-row response-header`、`type="password"`、搜索框、编辑器“作用对象”、同步菜单项均正确渲染，无 JS 异常。
+
+**已知取舍**
+- 模板每次下发都会重新生成（`{{uuid}}` 每次变化），这是“动态头”的预期行为。
+- 同步受 8 KB/条限制；撤销历史仅在当前浏览器会话内。
+- 窄窗口布局未做像素级视觉验证（无法在本环境截图审阅），逻辑上不再强制 600px。
+- 跨配置冲突只提示、不自动合并。
+
+---
+
 ## P0 对照表与最终验证
 
 | P0 | 状态 | 落地位置 |
@@ -309,7 +375,7 @@ npm run smoke → smoke passed
 - `npm run smoke` → smoke passed（无头 Chrome 渲染 dashboard.html）
 - `npm run package` → `dist/header-profiles-1.1.0.zip`（33.0 KiB）
 
-**P1 已全部完成**；P2 见 §10 末尾清单。
+**P1/P2 均已开发完成**；§11 记录了 P2 的实现与已知取舍。
 
 **提交记录（`git log --oneline`）**
 
