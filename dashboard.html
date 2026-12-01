@@ -30,9 +30,6 @@
             <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M5 24s7-12 19-12 19 12 19 12-7 12-19 12S5 24 5 24Z"></path><circle cx="24" cy="24" r="6"></circle><path d="M7 7l34 34"></path></svg>
           </button>
           <div class="sidebar-brand" aria-label="Header Profiles">H</div>
-          <button class="sidebar-button thumb-icon" type="button" aria-label="Feedback" title="Feedback">
-            <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M17 22 25 7c4 0 5 3 4 7l-1 5h10c4 0 5 3 4 6l-4 14H17z"></path><path d="M7 21h10v19H7z"></path></svg>
-          </button>
           <button class="sidebar-button help-icon" type="button" aria-label="Help" title="Help">
             <svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="18"></circle><path d="M18 18c1-7 13-8 13 0 0 6-7 5-7 11"></path><path d="M24 35h.1"></path></svg>
           </button>
@@ -59,10 +56,6 @@
           <button id="redoButton" class="top-button" type="button" aria-label="Redo" title="Redo" disabled>
             <svg viewBox="0 0 48 48" aria-hidden="true"><path d="m30 14 11 10-11 10v-7H19c-7 0-11 3-14 9 1-13 7-18 18-18h7z"></path></svg>
           </button>
-          <div class="pro-badge" title="Pro profile style">
-            <svg class="crown" viewBox="0 0 48 32" aria-hidden="true"><path d="M5 6l10 8L23 2l9 12 11-8-4 20H9z"></path></svg>
-            <span>x</span>
-          </div>
           <button id="fullscreenButton" class="top-button compact" type="button" aria-label="Toggle fullscreen" title="Toggle fullscreen">
             <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M9 19V9h10M29 9h10v10M39 29v10H29M19 39H9V29"></path></svg>
           </button>
@@ -72,16 +65,14 @@
             </button>
             <div id="moreMenu" class="more-menu" role="menu" hidden>
               <button type="button" role="menuitem" data-menu-action="show-comments">☑ Show comments</button>
-              <button type="button" role="menuitem" data-menu-action="theme">☾ Dark mode: Dark</button>
               <button type="button" role="menuitem" data-menu-action="test">⚗ Test my headers</button>
               <button type="button" role="menuitem" data-menu-action="shortcuts">⌨ Keyboard shortcuts</button>
-              <button type="button" role="menuitem" data-menu-action="wizard">△ Launch setup wizard</button>
-              <button type="button" role="menuitem" data-menu-action="ads">▧ Opt out of ads</button>
               <hr>
               <button type="button" role="menuitemcheckbox" data-menu-action="always-enabled">□ Always stay enabled</button>
               <button type="button" role="menuitem" data-menu-action="delete">× Delete profile</button>
               <button type="button" role="menuitem" data-menu-action="duplicate">▣ Clone profile</button>
               <button type="button" role="menuitem" data-menu-action="import">⇩ Import profile</button>
+              <button type="button" role="menuitem" data-menu-action="restore">↺ Restore last backup</button>
               <hr>
               <button type="button" role="menuitem" data-menu-action="export">Export configuration</button>
               <button type="button" role="menuitem" data-menu-action="reset">Reset everything</button>
@@ -101,7 +92,6 @@
           <div class="section-title-row">
             <button id="collapseButton" class="collapse-button" type="button" aria-label="Collapse request headers" aria-expanded="true">−</button>
             <h1 id="requestHeadersHeading">Request headers</h1>
-            <button class="section-kebab" type="button" aria-label="Header section options"><span></span><span></span><span></span></button>
           </div>
 
           <div id="headersContent">
@@ -144,8 +134,6 @@
       </div>
       <div class="drawer-tools">
         <button type="button" data-drawer-action="floating">◉ <span>Floating tools</span><em>Off</em></button>
-        <button type="button" data-drawer-action="javascript">JS <span>Disable JavaScript</span><em>Unavailable</em></button>
-        <button type="button" data-drawer-action="rate">♡ <span>Rate us</span></button>
         <button type="button" data-drawer-action="help">? <span>Help</span></button>
       </div>
     </aside>
@@ -234,6 +222,23 @@
         <div class="modal-footer">
           <button class="secondary-button" value="cancel">Cancel</button>
           <button id="saveHeaderEditorButton" class="primary-button" value="default">Save header</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="confirmDialog" class="modal confirm-dialog">
+      <form method="dialog" class="modal-card confirm-card">
+        <div class="modal-header">
+          <div>
+            <p class="eyebrow">CONFIRM</p>
+            <h2 id="confirmTitle">Are you sure?</h2>
+          </div>
+          <button class="icon-close" value="cancel" aria-label="Cancel">×</button>
+        </div>
+        <p class="modal-copy" id="confirmBody"></p>
+        <div class="modal-footer">
+          <button class="secondary-button" value="cancel">Cancel</button>
+          <button id="confirmAcceptButton" class="danger-button" value="accept">Delete</button>
         </div>
       </form>
     </dialog>

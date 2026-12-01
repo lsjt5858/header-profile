@@ -39,6 +39,10 @@ const elements = {
   headerContextMenu: document.querySelector("#headerContextMenu"),
   headerEditorDialog: document.querySelector("#headerEditorDialog"),
   featureDialog: document.querySelector("#featureDialog"),
+  confirmDialog: document.querySelector("#confirmDialog"),
+  confirmTitle: document.querySelector("#confirmTitle"),
+  confirmBody: document.querySelector("#confirmBody"),
+  confirmAccept: document.querySelector("#confirmAcceptButton"),
   featureDialogTitle: document.querySelector("#featureDialogTitle"),
   featureDialogContent: document.querySelector("#featureDialogContent"),
   importInput: document.querySelector("#importInput"),
@@ -429,7 +433,7 @@ function renderHeaderSection() {
     comment.value = header.comment;
     row.classList.toggle("has-comment", state.settings.showComments || header.showComment);
     row.classList.toggle("append-operation", header.operation === "append");
-    row.title = header.operation === "append" ? "Append operation" : "Override operation";
+    value.title = header.operation === "append" ? "Append operation" : "Override operation";
     name.classList.toggle("invalid", Boolean(header.name) && !HEADER_NAME_PATTERN.test(header.name));
 
     elements.headersList.append(row);
@@ -487,6 +491,66 @@ function showToast(message, error = false) {
   toastTimer = setTimeout(() => elements.toast.classList.remove("visible"), 2200);
 }
 
+function askConfirm({ title, body, accept = "Delete", danger = true }) {
+  return new Promise((resolve) => {
+    elements.confirmTitle.textContent = title;
+    elements.confirmBody.textContent = body;
+    elements.confirmAccept.textContent = accept;
+    elements.confirmAccept.classList.toggle("danger-button", danger);
+    elements.confirmAccept.classList.toggle("primary-button", !danger);
+
+    const onClose = () => {
+      elements.confirmDialog.removeEventListener("close", onClose);
+      resolve(elements.confirmDialog.returnValue === "accept");
+    };
+    elements.confirmDialog.addEventListener("close", onClose);
+    if (elements.confirmDialog.open) elements.confirmDialog.close();
+    elements.confirmDialog.showModal();
+  });
+}
+
+async function readBackups() {
+  if (!isExtensionPage()) return [];
+  const stored = await chrome.storage.local.get(BACKUP_KEY);
+  return Array.isArray(stored[BACKUP_KEY]) ? stored[BACKUP_KEY] : [];
+}
+
+/** Keeps the last 5 snapshots so a delete/reset/import is always recoverable. */
+async function backupState(reason) {
+  if (!isExtensionPage()) return;
+  try {
+    const list = await readBackups();
+    list.unshift({ at: Date.now(), reason, state: clone(state) });
+    await chrome.storage.local.set({ [BACKUP_KEY]: list.slice(0, 5) });
+  } catch (error) {
+    console.warn("Unable to store configuration backup", error);
+  }
+}
+
+async function restoreLatestBackup() {
+  const list = await readBackups();
+  if (list.length === 0) {
+    showToast("No backup available yet", true);
+    return;
+  }
+
+  const latest = list[0];
+  const when = new Date(latest.at).toLocaleString();
+  const confirmed = await askConfirm({
+    title: "Restore the last backup?",
+    body: `Backup from ${when} (${latest.reason}). The current configuration is backed up first, so this is reversible.`,
+    accept: "Restore",
+    danger: false
+  });
+  if (!confirmed) return;
+
+  await backupState("before-restore");
+  state = normalizeState(latest.state);
+  renderAll();
+  saveNow();
+  showToast("Backup restored");
+}
+
 function addHeader() {
   snapshotForHistory();
   const header = { id: uid("header"), name: "", value: "", enabled: true, operation: "set", comment: "", showComment: false };
@@ -524,23 +588,52 @@ function addProfile(sourceProfile = null) {
 }
 
 function deleteActiveProfile() {
-  deleteProfile(state.activeProfileId);
+  return deleteProfile(state.activeProfileId);
 }
 
-function deleteProfile(profileId) {
+async function deleteProfile(profileId) {
   if (state.profiles.length === 1) {
     showToast("At least one profile is required", true);
-    return;
+    return false;
   }
 
+  const profile = getProfile(profileId);
+  if (!profile) return false;
+
+  const confirmed = await askConfirm({
+    title: `Delete "${profile.name}"?`,
+    body: `Removes ${profile.headers.length} header row(s) and ${profile.filters.length} URL filter(s). A backup is saved first, so it stays recoverable.`,
+    accept: "Delete profile"
+  });
+  if (!confirmed) return false;
+
+  await backupState(`delete:${profile.name}`);
   snapshotForHistory();
-  const profileIndex = state.profiles.findIndex((profile) => profile.id === profileId);
-  if (profileIndex < 0) return;
+
+  const profileIndex = state.profiles.findIndex((item) => item.id === profileId);
+  if (profileIndex < 0) return false;
   const deletingActive = state.activeProfileId === profileId;
   state.profiles.splice(profileIndex, 1);
   if (deletingActive) state.activeProfileId = state.profiles[Math.min(profileIndex, state.profiles.length - 1)].id;
   renderAll();
   saveNow();
+  return true;
+}
+
+async function resetEverything() {
+  const confirmed = await askConfirm({
+    title: "Reset everything?",
+    body: "All profiles, headers and filters are replaced with the shipped defaults. A backup is saved first.",
+    accept: "Reset"
+  });
+  if (!confirmed) return;
+
+  await backupState("reset");
+  snapshotForHistory();
+  state = normalizeState(DEFAULT_STATE);
+  renderAll();
+  saveNow();
+  showToast("Configuration reset · backup saved");
 }
 
 function moveProfile(profileId, direction) {
@@ -687,6 +780,7 @@ function showFeatureDialog(title, content) {
   elements.featureDialogContent.replaceChildren();
   if (content instanceof Node) elements.featureDialogContent.append(content);
   else elements.featureDialogContent.textContent = content;
+  if (elements.featureDialog.open) elements.featureDialog.close();
   elements.featureDialog.showModal();
 }
 
@@ -914,8 +1008,6 @@ document.querySelector(".drawer-tools").addEventListener("click", (event) => {
     saveNow();
     showToast(`Floating tools ${state.settings.floatingTools ? "enabled" : "disabled"}`);
   }
-  if (action === "javascript") showToast("JavaScript blocking is not enabled because it requires a broad browser permission", true);
-  if (action === "rate") showToast("Thanks for using Header Profiles ♥");
   if (action === "help") {
     closeDrawer();
     elements.helpDialog.showModal();
@@ -935,7 +1027,7 @@ elements.profileContextMenu.addEventListener("click", (event) => {
   }
   if (action === "add") addProfile();
   if (action === "clone") addProfile(profile);
-  if (action === "delete") deleteProfile(profile.id);
+  if (action === "delete") void deleteProfile(profile.id);
   if (action === "up") moveProfile(profile.id, -1);
   if (action === "down") moveProfile(profile.id, 1);
 });
@@ -1102,11 +1194,8 @@ elements.moreMenu.addEventListener("click", (event) => {
     renderMenuChecks();
     saveNow();
   }
-  if (action === "theme") showToast("Dark mode is active");
   if (action === "test") void showRuleTest();
   if (action === "shortcuts") showShortcuts();
-  if (action === "wizard") elements.helpDialog.showModal();
-  if (action === "ads") showToast("This extension contains no ads");
   if (action === "always-enabled") {
     snapshotForHistory();
     state.settings.alwaysStayEnabled = !state.settings.alwaysStayEnabled;
@@ -1117,14 +1206,9 @@ elements.moreMenu.addEventListener("click", (event) => {
   if (action === "export") exportConfiguration();
   if (action === "import") elements.importInput.click();
   if (action === "duplicate") addProfile(getActiveProfile());
-  if (action === "delete") deleteActiveProfile();
-  if (action === "reset") {
-    snapshotForHistory();
-    state = normalizeState(DEFAULT_STATE);
-    renderAll();
-    saveNow();
-    showToast("Configuration reset");
-  }
+  if (action === "delete") void deleteActiveProfile();
+  if (action === "reset") void resetEverything();
+  if (action === "restore") void restoreLatestBackup();
 });
 
 document.querySelector("#editorHeaderName").addEventListener("input", updateEditorOperationHelp);
@@ -1152,7 +1236,6 @@ document.querySelector("#saveHeaderEditorButton").addEventListener("click", (eve
 
 document.querySelector(".rail-file").addEventListener("click", () => elements.importInput.click());
 document.querySelector(".help-icon").addEventListener("click", () => elements.helpDialog.showModal());
-document.querySelector(".thumb-icon").addEventListener("click", () => showToast("Thanks for using Header Profiles"));
 
 elements.importInput.addEventListener("change", async () => {
   const [file] = elements.importInput.files;
@@ -1161,6 +1244,15 @@ elements.importInput.addEventListener("change", async () => {
 
   try {
     const imported = normalizeState(JSON.parse(await file.text()));
+    const confirmed = await askConfirm({
+      title: `Import ${imported.profiles.length} profile(s)?`,
+      body: `This replaces the current ${state.profiles.length} profile(s). A backup is saved first.`,
+      accept: "Import",
+      danger: false
+    });
+    if (!confirmed) return;
+
+    await backupState("import");
     snapshotForHistory();
     state = imported;
     renderAll();

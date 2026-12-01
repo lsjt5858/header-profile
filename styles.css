@@ -748,35 +748,6 @@ button {
   display: block;
 }
 
-.pro-badge {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 82px;
-  height: 82px;
-}
-
-.pro-badge span {
-  display: grid;
-  place-items: center;
-  width: 48px;
-  height: 48px;
-  margin-top: 15px;
-  border-radius: 50%;
-  background: #f4511e;
-  color: white;
-  font-size: 25px;
-}
-
-.crown {
-  position: absolute;
-  top: 0;
-  right: 5px;
-  width: 40px;
-  height: 28px;
-  fill: #f8a21b;
-}
-
 .kebab {
   display: flex;
   flex-direction: column;
@@ -1173,7 +1144,8 @@ button {
 
 .outline-button,
 .secondary-button,
-.primary-button {
+.primary-button,
+.danger-button {
   height: 42px;
   padding: 0 17px;
   border-radius: 7px;
@@ -1219,6 +1191,16 @@ button {
 .primary-button {
   border: 0;
   background: #1478d4;
+}
+
+.danger-button {
+  border: 0;
+  background: #b8232a;
+  color: #fff;
+}
+
+.danger-button:hover {
+  background: #cf2b33;
 }
 
 .full-button {
@@ -1276,10 +1258,6 @@ button {
   .top-button.add-profile {
     width: 82px;
     height: 82px;
-  }
-
-  .pro-badge {
-    width: 67px;
   }
 
   .profile-heading {
@@ -1407,25 +1385,6 @@ button {
 
   .top-button.compact {
     width: 32px;
-  }
-
-  .pro-badge {
-    width: 43px;
-    height: 43px;
-  }
-
-  .pro-badge span {
-    width: 25px;
-    height: 25px;
-    margin-top: 8px;
-    font-size: 13px;
-  }
-
-  .crown {
-    top: 0;
-    right: 1px;
-    width: 22px;
-    height: 15px;
   }
 
   .kebab {

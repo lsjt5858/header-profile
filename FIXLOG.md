@@ -80,3 +80,37 @@
 - 无头 Chrome 渲染校验（preview 模式）：
   - 默认状态 → 顶部提示 `All header rules are paused.`，主按钮为 `Enable`。
   - 注入“非法名 + 同名冲突 + 非法过滤”的状态 → 提示 `2 configuration issue(s) need attention.`，对应行出现 `header-name invalid warn` / `header-name warn`，冲突行带 `header-row shadowed`，tooltip 文案正确。
+
+---
+
+## 4. 破坏性操作可恢复：二次确认 + 自动备份（P0 #6）
+
+**问题**
+- “Delete profile”和“Reset everything”点了就执行，只靠事后撤销兜底；撤销栈本身又容易被 focus 污染。
+- 导入会整体替换现有配置，没有任何确认或回滚点。
+
+**做法**
+- 新增通用确认对话框 `#confirmDialog` + `askConfirm()`（Promise 化，Esc/取消返回 false，双击不会重复打开）。
+- 删除 profile：确认框列出将被删除的 header/filter 数量；执行前 `backupState()` 写入备份。
+- Reset everything：确认后先备份再恢复默认状态。
+- Import：解析完成后先确认“将替换 N 个 profile”，并备份当前配置。
+- 备份存 `chrome.storage.local` 的 `headerProfilesBackups`（保留最近 5 份，含时间戳/原因），菜单新增 **“Restore last backup”**；恢复前会把当前配置再备份一次，因此恢复本身也可回滚。
+
+**影响文件**：`dashboard.html`、`dashboard.js`、`styles.css`（`.danger-button`）
+
+**验证**：`node --check` 通过；无头渲染确认新增对话框与菜单项存在、页面无异常。
+
+---
+
+## 5. 移除“假功能”（P0 #7）
+
+**问题**：菜单/侧栏里有一批点了只弹 toast 或不存在的功能：`Dark mode`、`Opt out of ads`、`Launch setup wizard`、`Rate us`、`Disable JavaScript (Unavailable)`、右上角 `👑 x` Pro 徽章、反馈大拇指；`Request headers` 右侧的 kebab 按钮根本没绑事件。这些是照参考图搬过来的装饰，对信任和上架审核都是负分。
+
+**做法**
+- 删除上述菜单项、抽屉项、侧栏按钮、Pro 徽章、死 kebab 按钮及对应 JS 分支与 `.pro-badge` 样式。
+- header 行的 `title` 从整行移到值输入框，避免悬浮提示遮住名字输入。
+- 保留并只保留真实能力：Show comments / Test my headers / Keyboard shortcuts / Always stay enabled / Delete·Clone·Import·Export·Restore backup / Reset。
+
+**影响文件**：`dashboard.html`、`dashboard.js`、`styles.css`
+
+**验证**：无头渲染后 DOM 中 `pro-badge` / `thumb-icon` / `section-kebab` 计数为 0；CSS 花括号平衡（256/256）；header 行仍正常渲染。
