@@ -876,7 +876,10 @@ elements.headersList.addEventListener("input", (event) => {
   const header = getActiveProfile().headers.find((item) => item.id === row?.dataset.headerId);
   if (!header) return;
 
-  beginEdit(`header:${header.id}:${event.target.className}`);
+  const field = ["header-name", "header-value", "header-comment"].find((name) =>
+    event.target.classList.contains(name)
+  );
+  beginEdit(`header:${header.id}:${field || "value"}`);
 
   if (event.target.matches(".header-name")) {
     header.name = event.target.value;
