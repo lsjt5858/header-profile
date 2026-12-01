@@ -148,30 +148,6 @@ npm run package → dist/header-profiles-1.1.0.zip · 32.3 KiB
 
 ---
 
-## P0 对照表与最终验证
-
-| P0 | 状态 | 落地位置 |
-| --- | --- | --- |
-| 1. 默认全站注入 `x-tt-env` | 已修 | `DEFAULT_STATE`: `globallyEnabled:false` + `||bytehouse` 过滤 |
-| 2. 同名 header 静默丢弃 | 已修 | `profileRequestHeaders()` 产出 `shadowed` 警告 + 行内标记 + “Keep only this value” |
-| 3. 一条坏规则导致整批失败 | 已修 | 编译期逐条校验 + SW 二分剔除 + 状态回传/badge |
-| 4. 防抖保存丢改动 | 已修 | 每次修改立即写 storage，删除 debounce |
-| 5. 两个界面互相覆盖 | 已修 | `revision` + `storage.onChanged` 采纳（含焦点/光标恢复） |
-| 6. 删除/重置无确认、不可恢复 | 已修 | 确认对话框 + 最近 5 份备份 + 菜单恢复 |
-| 7. 假菜单/Pro 徽章/死按钮 | 已修 | 删除 6 处占位 UI 及对应 JS/CSS |
-| 22. 状态源重复 | 已修 | `rule-compiler.js` 唯一来源，dashboard/SW/tests 共用 |
-| 23. 无构建/测试/CI | 已修 | `package.json` + check/test/smoke/package + GitHub Actions |
-
-**最终验证**
-- `npm run check` 通过
-- `npm test` 12/12 通过
-- `npm run smoke` 通过（无头 Chrome）
-- `npm run package` 产出 1.1.0 zip
-
-**仍待处理（P1/P2，见评审清单）**：按 tab 生效、按域名自动切 profile、导入 ModHeader/curl、响应头、值遮罩/变量、i18n、`chrome.commands` 快捷键、权限最小化（`optional_host_permissions` + 动态注册 content script）、E2E 主流程。
-
----
-
 ## 7. 集成测试发现并修掉的真问题：一条坏 header 会连累同 profile 的其它 header
 
 **背景**：第 6 条跑通 `npm test` 后补了一个 service worker 集成测试（`tests/background.test.js`，用假的 `chrome` 对象驱动真实 `background.js`）。它立刻暴露了一个第 3 条没覆盖到的场景。
@@ -199,3 +175,41 @@ npm test → 16 passed（12 compiler + 4 service worker 集成）
 npm run check → check passed · 2 test file(s) · manifest 1.1.0
 npm run smoke → smoke passed
 ```
+
+---
+
+## P0 对照表与最终验证
+
+| P0 | 状态 | 落地位置 |
+| --- | --- | --- |
+| 1. 默认全站注入 `x-tt-env` | 已修 | `DEFAULT_STATE`: `globallyEnabled:false` + `||bytehouse` 过滤 |
+| 2. 同名 header 静默丢弃 | 已修 | `profileRequestHeaders()` 产出 `shadowed` 警告 + 行内标记 + “Keep only this value” |
+| 3. 一条坏规则导致整批失败 | 已修 | 编译期逐条校验 + SW 二分剔除 + 规则内按 header 拆分（见 §7） |
+| 4. 防抖保存丢改动 | 已修 | 每次修改立即写 storage，删除 debounce |
+| 5. 两个界面互相覆盖 | 已修 | `revision` + `storage.onChanged` 采纳（含焦点/光标恢复） |
+| 6. 删除/重置无确认、不可恢复 | 已修 | 确认对话框 + 最近 5 份备份 + 菜单恢复 |
+| 7. 假菜单/Pro 徽章/死按钮 | 已修 | 删除 6 处占位 UI 及对应 JS/CSS |
+| 22. 状态源重复 | 已修 | `rule-compiler.js` 唯一来源，dashboard/SW/tests 共用 |
+| 23. 无构建/测试/CI | 已修 | `package.json` + check/test/smoke/package + GitHub Actions |
+
+**最终验证（全部重跑于最后一次提交）**
+- `npm run check` → check passed · 4 scripts · 2 test file(s) · manifest 1.1.0
+- `npm test` → 16/16 通过（12 compiler + 4 service worker 集成）
+- `npm run smoke` → smoke passed（无头 Chrome 渲染 dashboard.html）
+- `npm run package` → `dist/header-profiles-1.1.0.zip`（33.0 KiB）
+
+**仍待处理（P1/P2，见评审清单）**：按 tab 生效、按域名自动切 profile、导入 ModHeader/curl、响应头、值遮罩/变量、i18n、`chrome.commands` 快捷键、权限最小化（`optional_host_permissions` + 动态注册 content script）、E2E 主流程。
+
+**提交记录（`git log --oneline`）**
+
+```
+3f1586b fix(ui): keep one undo entry per field while validation classes change
+eaeb06b fix(rules): isolate a rejected header instead of dropping its rule
+70a7041 chore(tooling): offline check/test/package scripts, CI and docs
+1390532 fix(safety): confirm destructive actions, keep backups, drop fake UI
+3fb2b82 feat(ui): surface conflicts, invalid rows and rule failures
+b65aafb fix(state): persist immediately, sync surfaces, apply rules resiliently
+3bb847c refactor(core): single source of truth for state, validation and rule compilation
+fce7742 first commit
+```
+
