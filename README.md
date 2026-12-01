@@ -25,6 +25,7 @@ The demo profile (`x-tt-env`) is pre-scoped to `||bytehouse` instead of `<all_ur
 
 - Edit a header name/value; every change is written to storage immediately (no autosave timer to lose).
 - Check/uncheck a row to include or exclude it.
+- When no valid request or response rows are enabled in any active, always-on or auto-activated profile, the toolbar and floating button show off and Chrome has no rules to apply. Rechecking a valid row restores the enabled state unless you manually paused all rules. If another profile still contributes rules, the dashboard explains why the extension remains on.
 - **Filter** limits the active profile to Chrome URL filters such as `||example.com`; filters are OR-ed.
 - Numbered circles on the left switch profiles. Right-click a profile for always-on/clone/delete/move.
 - The profile menu opens in its own space on the left. The popup widens from 600px to 800px while it is open, keeping the editor visible at its original width.
@@ -78,7 +79,7 @@ The stored value keeps the token, so the generated value changes on each rule up
 
 ### Hiding values
 
-菜单 → **隐藏请求头值** masks every value in the editor and in the test panel (values are revealed while the field has focus). **导出配置（值脱敏）** writes a copy with `***` instead of values, safe to share.
+菜单 → **隐藏请求头值** masks inline values and values in the test panel (inline values are revealed while the field has focus). The expanded editor currently displays plain text. **导出配置（值脱敏）** replaces every non-empty row value and comment with `***`, including disabled rows, response headers and values retained by remove operations. The live configuration is unchanged.
 
 ### Search and bulk actions
 
@@ -99,7 +100,11 @@ The floating page button cycles profiles on click, pauses on Shift+click and ope
 
 ### Sync across devices
 
-菜单 → **同步到其他设备** mirrors the configuration through `chrome.storage.sync`. The newest `revision` wins; a device that has sync disabled never reads it. Chrome limits a sync item to 8 KB, so very large configurations may fail to upload (logged in the service-worker console).
+菜单 → **同步到其他设备** mirrors the configuration through `chrome.storage.sync`. Enabling sync compares the existing local content revision with the cloud before creating a revision for the switch; newer cloud content is loaded first. A device with sync disabled does not read or upload cloud configuration. Disabling sync cancels pending uploads; a write already dispatched to Chrome completes before the disable is saved.
+
+Configuration saves, shortcut actions and cloud pulls share a serial writer in the service worker. Each editor save supplies the revision it last observed; a stale save loads the latest state and asks you to edit again instead of overwriting it. New local changes invalidate asynchronous sync reads. Sync still uses the latest revision rather than merging simultaneous edits on different devices.
+
+Chrome limits a sync item to 8 KB. Uploads are capped at 7.5 KB including UTF-8 content and the storage key; oversized configurations are skipped with a service-worker console warning.
 
 ### Conflicts between profiles
 
@@ -130,16 +135,19 @@ Drawer → **Floating tools** adds a small page button: click to pause/resume, r
 ## How it works
 
 ```
-dashboard / popup  ──writes──▶  chrome.storage.local (single source of truth, revisioned)
-       ▲                              │ onChanged (debounced 120ms, serialised)
-       │ adopts newer revision        ▼
-       └────────────  service worker → rule-compiler.compile() → declarativeNetRequest.updateDynamicRules()
-                                                     │
-                                                     └→ chrome.storage.session status → badge + banner
+dashboard / popup ── GET_STATE / SAVE_STATE ──▶ service worker (serial configuration writer)
+       ▲                                              │
+       │ observes revisions                           ▼
+       └──────────────────────────────────── chrome.storage.local
+                                                      │ onChanged (debounced 120ms)
+                                                      ▼
+                         rule-compiler.compile() → declarativeNetRequest.updateDynamicRules()
+                                                      │
+                                                      └→ chrome.storage.session status → badge + banner
 ```
 
 - `rule-compiler.js` is shared by the service worker, the dashboard and the unit tests; it owns the state shape, normalisation, validation and DNR compilation.
-- Every write bumps `revision`; other surfaces adopt a newer revision and restore focus/caret.
+- Local edits bump `revision`; cloud pulls preserve the remote content revision to avoid sync echoes. Other surfaces adopt newer revisions and restore focus/caret.
 - Rule updates are serialised and debounced; a failed batch is bisected so one bad rule cannot disable the rest.
 
 ## Limits

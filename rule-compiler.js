@@ -585,16 +585,17 @@
   function compile(state, options = {}) {
     const warnings = [];
     const rules = [];
+    const profileIds = new Set();
     const tabIds = Array.isArray(options?.tabIds)
       ? options.tabIds.map(Number).filter((id) => Number.isFinite(id) && id > 0)
       : [];
 
     if (!state || !Array.isArray(state.profiles) || state.profiles.length === 0) {
-      return { rules, warnings };
+      return { rules, warnings, profileIds: [] };
     }
 
     const activeProfile = state.profiles.find((profile) => profile.id === state.activeProfileId) || state.profiles[0];
-    if (!activeProfile) return { rules, warnings };
+    if (!activeProfile) return { rules, warnings, profileIds: [] };
 
     // Validate every profile exactly once so each issue is reported once.
     const prepared = state.profiles.map((profile) => {
@@ -670,10 +671,25 @@
           action,
           condition: buildCondition(pattern, entry.profile.scope, tabIds)
         });
+        profileIds.add(entry.profile.id);
       }
     });
 
-    return { rules, warnings };
+    return { rules, warnings, profileIds: [...profileIds] };
+  }
+
+  function getRuleActivity(state) {
+    // Preserve the user's pause preference; empty/invalid rows simply mean
+    // there is nothing to run, even when the global switch allows rules.
+    const configured = compile({ ...state, globallyEnabled: true });
+    const hasRules = configured.rules.length > 0;
+    const enabled = state?.globallyEnabled === true && hasRules;
+    return {
+      hasRules,
+      enabled,
+      ruleCount: enabled ? configured.rules.length : 0,
+      profileIds: enabled ? configured.profileIds : []
+    };
   }
 
 
@@ -975,6 +991,7 @@
     validateHeader,
     validateFilter,
     compile,
+    getRuleActivity,
     compileRules,
     matchesUrl,
     urlFilterToRegExp,

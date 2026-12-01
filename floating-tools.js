@@ -107,10 +107,12 @@
     const button = host?.shadowRoot?.querySelector("button");
     if (!button) return;
     const profile = activeProfile();
+    const activity = HeaderRuleCompiler.getRuleActivity(currentState);
     const index = Math.max(0, currentState.profiles.findIndex((item) => item.id === profile?.id));
     button.querySelector("span").textContent = String(profile?.number ?? index + 1);
-    button.classList.toggle("off", !currentState.globallyEnabled);
-    button.title = `${profile?.name || "Header Profiles"} · ${currentState.globallyEnabled ? "开" : "关"}\n点击：切换配置 · Shift+点击：暂停/恢复 · 右键：打开设置`;
+    button.classList.toggle("off", !activity.enabled);
+    const status = activity.enabled ? "开" : currentState.globallyEnabled ? "关（没有可生效规则）" : "关（已暂停）";
+    button.title = `${profile?.name || "Header Profiles"} · ${status}\n点击：切换配置 · Shift+点击：暂停/恢复 · 右键：打开设置`;
   }
 
   chrome.storage.local.get(STORAGE_KEY).then((result) => {

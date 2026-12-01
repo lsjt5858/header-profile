@@ -11,6 +11,7 @@ const {
   PROFILE_COLORS,
   canAppendHeader,
   compile,
+  getRuleActivity,
   emptyScope,
   isValidDomain,
   normalizeScope,
@@ -115,13 +116,9 @@ function isExtensionPage() {
 
 async function loadState() {
   if (isExtensionPage()) {
-    const stored = await chrome.storage.local.get(STORAGE_KEY);
-    if (!stored[STORAGE_KEY]) {
-      const initial = normalizeState(DEFAULT_STATE);
-      await chrome.storage.local.set({ [STORAGE_KEY]: initial });
-      return initial;
-    }
-    return normalizeState(stored[STORAGE_KEY]);
+    const response = await chrome.runtime.sendMessage({ type: "GET_STATE" });
+    if (!response?.ok) throw new Error(response?.error || "无法读取配置");
+    return normalizeState(response.state);
   }
 
   const stored = localStorage.getItem(STORAGE_KEY);
@@ -135,24 +132,53 @@ async function loadState() {
  */
 async function persistState() {
   const payload = clone(state);
-  payload.revision = Math.max(Date.now(), (state.revision || 0) + 1);
-  state.revision = payload.revision;
 
   if (isExtensionPage()) {
-    await chrome.storage.local.set({ [STORAGE_KEY]: payload });
+    const response = await chrome.runtime.sendMessage({
+      type: "SAVE_STATE",
+      state: payload,
+      baseRevision: persistedRevision ?? payload.revision
+    });
+    if (!response?.ok) throw new Error(response?.error || "无法保存配置");
+    persistedRevision = response.state.revision;
+    if (response.conflict || response.reconciled) {
+      adoptRemoteState(response.state);
+      showToast(response.conflict
+        ? "配置已在其他窗口或设备更新，已加载最新版本，请重新编辑"
+        : "已开启同步并加载较新的云端配置");
+    } else {
+      state.revision = response.state.revision;
+    }
   } else {
+    payload.revision = Math.max(Date.now(), (state.revision || 0) + 1);
+    state.revision = payload.revision;
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
   }
 
   return { appliedRuleCount: compile(payload).rules.length, preview: !isExtensionPage() };
 }
 
+let persistedRevision = null;
+let pendingSaveCount = 0;
+let deferredIncoming = null;
 let saveChain = Promise.resolve();
 
 function saveNow() {
+  pendingSaveCount += 1;
   saveChain = saveChain
     .then(() => persistState())
-    .catch((error) => showToast(`保存失败：${error.message}`, true));
+    .catch((error) => {
+      showToast(`保存失败：${error.message}`, true);
+      return null;
+    })
+    .finally(() => {
+      pendingSaveCount -= 1;
+      if (pendingSaveCount === 0 && deferredIncoming) {
+        const incoming = deferredIncoming;
+        deferredIncoming = null;
+        if (incoming.revision > (persistedRevision ?? state.revision)) adoptRemoteState(incoming);
+      }
+    });
   return saveChain;
 }
 
@@ -269,6 +295,7 @@ function restoreFocus(memory) {
 function adoptRemoteState(incoming) {
   const focus = rememberFocus();
   state = normalizeState(incoming);
+  persistedRevision = state.revision;
   renderAll();
   restoreFocus(focus);
   showToast("已同步另一个窗口的修改");
@@ -289,6 +316,10 @@ function watchStorage() {
     }
     if (areaName !== "local" || !changes[STORAGE_KEY]) return;
     const incoming = changes[STORAGE_KEY].newValue;
+    if (incoming && pendingSaveCount > 0) {
+      if (!deferredIncoming || incoming.revision > deferredIncoming.revision) deferredIncoming = incoming;
+      return;
+    }
     if (!incoming || (incoming.revision || 0) <= (state.revision || 0)) return;
     adoptRemoteState(incoming);
   });
@@ -331,10 +362,16 @@ function renderNotice() {
   const rejected = serverStatus?.rejected || [];
   const problems = currentIssues.warnings;
   const notices = [];
+  const activity = getRuleActivity(state);
 
   if (failure) notices.push({ level: "error", text: `Chrome 拒绝了最近一次更新：${failure}` });
   if (rejected.length) notices.push({ level: "error", text: `${rejected.length} 条规则被 Chrome 拒绝并跳过。` });
   if (!state.globallyEnabled) notices.push({ level: "warn", text: "所有请求头规则已暂停。" });
+  else if (!activity.enabled) {
+    notices.push({ level: "warn", text: "没有勾选可生效的规则，当前已关闭。勾选有效请求头或响应头后自动恢复。" });
+  } else if (!activity.profileIds.includes(getActiveProfile().id)) {
+    notices.push({ level: "warn", text: "当前配置未启用规则，其他配置仍在生效。" });
+  }
   if (problems.length) notices.push({ level: "warn", text: `${problems.length} 个配置问题需要处理。` });
 
   if (notices.length === 0) {
@@ -343,13 +380,14 @@ function renderNotice() {
   }
 
   const level = notices.some((entry) => entry.level === "error") ? "error" : "warn";
-  const canEnable = !state.globallyEnabled && !failure && rejected.length === 0 && problems.length === 0;
+  const canEnable = !state.globallyEnabled && activity.hasRules && !failure && rejected.length === 0 && problems.length === 0;
 
   elements.noticeBar.hidden = false;
   elements.noticeBar.classList.toggle("error", level === "error");
   elements.noticeText.textContent = notices.map((entry) => entry.text).join("  ·  ");
   elements.noticeAction.textContent = canEnable ? "启用" : "查看";
   elements.noticeAction.dataset.action = canEnable ? "enable" : "review";
+  elements.noticeAction.hidden = !activity.hasRules && !failure && rejected.length === 0 && problems.length === 0;
 }
 
 function showIssues() {
@@ -414,11 +452,11 @@ function renderAll() {
 
 function renderProfileRail() {
   const activeProfile = getActiveProfile();
+  const activity = getRuleActivity(state);
   elements.profileRail.replaceChildren();
 
   state.profiles.forEach((profile, index) => {
     const selected = profile.id === state.activeProfileId;
-    const hasActiveHeaders = profile.headers.some((header) => header.enabled && header.name.trim());
     const button = document.createElement("button");
     button.type = "button";
     button.className = `rail-profile${selected ? " selected" : ""}`;
@@ -433,11 +471,9 @@ function renderProfileRail() {
     circle.textContent = String(profile.number);
 
     const status = document.createElement("span");
-    const autoOn = profile.autoActivate
-      && state.globallyEnabled
-      && hasActiveHeaders
-      && profile.filters.some((filter) => filter.enabled && validateFilter(filter.pattern).ok);
-    const rulesOn = (selected || profile.alwaysOn) && state.globallyEnabled && hasActiveHeaders;
+    const profileOn = activity.profileIds.includes(profile.id);
+    const autoOn = profile.autoActivate && !selected && !profile.alwaysOn && profileOn;
+    const rulesOn = profileOn && !autoOn;
     status.className = `profile-status${rulesOn || autoOn ? " rules-on" : ""}${autoOn && !rulesOn ? " auto-on" : ""}`;
     status.textContent = rulesOn ? "✓" : autoOn ? "A" : "";
 
@@ -450,11 +486,11 @@ function renderProfileRail() {
 }
 
 function renderDrawerProfileList(query = elements.profileSearchInput.value.trim().toLowerCase()) {
+  const activity = getRuleActivity(state);
   elements.drawerProfileList.replaceChildren();
 
   state.profiles.forEach((profile, index) => {
     const selected = profile.id === state.activeProfileId;
-    const hasRules = profile.headers.some((header) => header.enabled && header.name.trim());
     const button = document.createElement("button");
     button.type = "button";
     button.className = `drawer-profile-item${selected ? " selected" : ""}`;
@@ -468,10 +504,8 @@ function renderDrawerProfileList(query = elements.profileSearchInput.value.trim(
     const name = document.createElement("span");
     name.className = "drawer-profile-name";
     name.textContent = profile.name;
-    const autoOn = profile.autoActivate
-      && state.globallyEnabled
-      && hasRules
-      && profile.filters.some((filter) => filter.enabled && validateFilter(filter.pattern).ok);
+    const profileOn = activity.profileIds.includes(profile.id);
+    const autoOn = profile.autoActivate && !selected && !profile.alwaysOn && profileOn;
     const label = document.createElement("span");
     label.className = "drawer-profile-label";
     label.append(name);
@@ -483,7 +517,7 @@ function renderDrawerProfileList(query = elements.profileSearchInput.value.trim(
     }
 
     const status = document.createElement("span");
-    const on = state.globallyEnabled && hasRules && (selected || profile.alwaysOn);
+    const on = profileOn && !autoOn;
     status.className = `drawer-profile-status${on || autoOn ? " on" : ""}`;
     status.textContent = on ? "✓" : autoOn ? "A" : "";
     button.append(circle, label, status);
@@ -577,12 +611,19 @@ function renderMenuChecks() {
 }
 
 function renderGlobalState() {
-  elements.topbar.classList.toggle("is-paused", !state.globallyEnabled);
-  elements.globalToggleButton.setAttribute("aria-label", state.globallyEnabled ? "暂停全部修改" : "恢复全部修改");
-  elements.globalToggleButton.title = state.globallyEnabled ? "暂停全部修改" : "恢复全部修改";
+  const activity = getRuleActivity(state);
+  const label = !activity.hasRules
+    ? "当前已关闭：勾选有效规则后自动恢复"
+    : activity.enabled ? "暂停全部修改" : "恢复全部修改";
+  elements.topbar.classList.toggle("is-paused", !activity.enabled);
+  elements.globalToggleButton.disabled = !activity.hasRules;
+  elements.globalToggleButton.setAttribute("aria-label", label);
+  elements.globalToggleButton.title = label;
   const visibilityButton = document.querySelector(".visibility-icon");
-  visibilityButton.setAttribute("aria-label", state.globallyEnabled ? "停用所有规则" : "启用所有规则");
-  visibilityButton.title = state.globallyEnabled ? "停用所有规则" : "启用所有规则";
+  const visibilityLabel = !activity.hasRules ? label : activity.enabled ? "停用所有规则" : "启用所有规则";
+  visibilityButton.disabled = !activity.hasRules;
+  visibilityButton.setAttribute("aria-label", visibilityLabel);
+  visibilityButton.title = visibilityLabel;
 }
 
 function renderFilterDraft() {
@@ -885,7 +926,7 @@ function exportConfiguration({ redact = false } = {}) {
     payload.redacted = true;
     for (const profile of payload.profiles) {
       for (const header of profile.headers) {
-        if (header.operation !== "remove" && header.value) header.value = "***";
+        if (header.value) header.value = "***";
         if (header.comment) header.comment = "***";
       }
     }
@@ -1543,6 +1584,9 @@ elements.headersList.addEventListener("input", (event) => {
 
   refreshIssues();
   applyRowIssues();
+  renderProfileRail();
+  renderDrawerProfileList();
+  renderGlobalState();
   renderNotice();
   saveNow();
 });
@@ -1557,6 +1601,8 @@ elements.headersList.addEventListener("change", (event) => {
   header.enabled = event.target.checked;
   refreshIssues();
   renderProfileRail();
+  renderDrawerProfileList();
+  renderGlobalState();
   applyRowIssues();
   renderNotice();
   saveNow();
@@ -1578,6 +1624,9 @@ elements.headersList.addEventListener("click", (event) => {
   profile.headers = profile.headers.filter((header) => header.id !== row.dataset.headerId);
   renderHeaderSection();
   renderProfileRail();
+  renderDrawerProfileList();
+  renderGlobalState();
+  renderNotice();
   saveNow();
 });
 
@@ -1965,7 +2014,7 @@ elements.moreMenu.addEventListener("click", (event) => {
   }
   if (action === "sync") {
     if (!state.settings.syncEnabled) {
-      const size = JSON.stringify(state).length;
+      const size = new TextEncoder().encode(JSON.stringify(state)).length;
       if (size > 7500) {
         showToast(`配置过大（约 ${size} 字节），超过跨设备同步上限 7.5 KB`, true);
         return;
@@ -1974,8 +2023,10 @@ elements.moreMenu.addEventListener("click", (event) => {
     snapshotForHistory();
     state.settings.syncEnabled = !state.settings.syncEnabled;
     renderAll();
-    saveNow();
-    showToast(state.settings.syncEnabled ? "已开启跨设备同步（修改后自动上传）" : "已关闭跨设备同步");
+    void saveNow().then((result) => {
+      if (!result) return;
+      showToast(state.settings.syncEnabled ? "已开启跨设备同步（修改后自动上传）" : "已关闭跨设备同步");
+    });
   }
   if (action === "enable-all" || action === "disable-all") {
     snapshotForHistory();
@@ -2092,6 +2143,7 @@ window.addEventListener("keydown", (event) => {
 loadState()
   .then((loadedState) => {
     state = loadedState;
+    persistedRevision = state.revision;
     watchStorage();
     void rememberTargetTab();
     void loadHistory().then(() => renderAll());

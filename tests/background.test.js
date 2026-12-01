@@ -322,3 +322,32 @@ test("a rejected response header does not take the request headers down", async 
   assert.equal(names.includes("x-bad-response"), false);
   assert.ok(session.headerProfilesStatus.rejected.length >= 1);
 });
+
+test("unchecking all rows clears the rules and switches the toolbar badge off", async () => {
+  const state = normalizeState({
+    globallyEnabled: true, activeProfileId: "all-off",
+    profiles: [{
+      id: "all-off",
+      headers: [
+        { id: "ppe", name: "x-tt-env", value: "ppe", enabled: false },
+        { id: "qa", name: "x-tt-env", value: "qa", enabled: false }
+      ], filters: []
+    }]
+  });
+  await chrome.storage.local.set({ headerProfilesState: state });
+  await sleep(400);
+
+  assert.deepEqual(dynamicRules, []);
+  assert.deepEqual(sessionRules, []);
+  assert.equal(session.headerProfilesStatus.appliedRuleCount, 0);
+  assert.equal(badge.text, "OFF");
+  assert.equal(badge.color, "#686b74");
+  assert.match(badge.title, /未勾选|没有.*规则|关闭/);
+
+  state.profiles[0].headers[0].enabled = true;
+  state.revision += 1;
+  await chrome.storage.local.set({ headerProfilesState: state });
+  await sleep(400);
+  assert.equal(badge.text, "ON");
+  assert.equal(dynamicRules[0].action.requestHeaders[0].value, "ppe");
+});
